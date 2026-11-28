@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import type {
   BgVideoCropConfig,
   CropConfig,
@@ -14,11 +14,13 @@ interface LyricCanvasProps {
   audioRef: RefObject<HTMLAudioElement | null>;
   canvasRef: RefObject<HTMLCanvasElement | null>;
   bgVideoRef?: RefObject<HTMLVideoElement | null>;
+  renderFrameRef?: RefObject<(() => void) | null>;
   lyrics: LyricLine[];
   track: TrackMetadata;
   styleConfig: VideoStyleConfig;
   cropConfig: CropConfig;
   bgVideoCrop: BgVideoCropConfig;
+  resolvedFps: number;
   isExporting: boolean;
   onTogglePlay?: () => void;
   onBgVideoDurationChange?: (duration: number) => void;
@@ -65,11 +67,13 @@ export function LyricCanvas({
   audioRef,
   canvasRef,
   bgVideoRef: externalBgVideoRef,
+  renderFrameRef,
   lyrics,
   track,
   styleConfig,
   cropConfig,
   bgVideoCrop,
+  resolvedFps,
   isExporting,
   onTogglePlay,
   onBgVideoDurationChange,
@@ -196,76 +200,92 @@ export function LyricCanvas({
     canvas.height = canvasHeight;
   }, [canvasRef, canvasWidth, canvasHeight]);
 
-  useEffect(() => {
-    let rafId = 0;
-
+  const drawFrame = useCallback(() => {
     if (!bgVideoCacheCanvasRef.current && typeof document !== 'undefined') {
       bgVideoCacheCanvasRef.current = document.createElement('canvas');
     }
 
-    const renderLoop = () => {
-      const canvas = canvasRef.current;
-      const bgVideo = bgVideoRef.current;
-      const {
-        lyrics: currentLyrics,
-        track: currentTrack,
-        styleConfig: cfg,
-        cropConfig: crop,
-        bgVideoCrop: bgCrop,
-      } = latestPropsRef.current;
+    const canvas = canvasRef.current;
+    const bgVideo = bgVideoRef.current;
+    const {
+      lyrics: currentLyrics,
+      track: currentTrack,
+      styleConfig: cfg,
+      cropConfig: crop,
+      bgVideoCrop: bgCrop,
+    } = latestPropsRef.current;
 
-      // Frame-accurate looping within trimmed or full background video range
-      if (bgVideo && !bgVideo.paused && !bgVideo.seeking) {
-        if (bgCrop.enabled && bgCrop.endTime > bgCrop.startTime) {
-          if (
-            bgVideo.currentTime >= bgCrop.endTime - 0.04 ||
-            bgVideo.currentTime < bgCrop.startTime - 0.05
-          ) {
-            bgVideo.currentTime = bgCrop.startTime;
-          }
-        } else if (
-          Number.isFinite(bgVideo.duration) &&
-          bgVideo.duration > 0.25 &&
-          bgVideo.currentTime >= bgVideo.duration - 0.06
+    // Frame-accurate looping within trimmed or full background video range
+    if (bgVideo && !bgVideo.paused && !bgVideo.seeking) {
+      if (bgCrop.enabled && bgCrop.endTime > bgCrop.startTime) {
+        if (
+          bgVideo.currentTime >= bgCrop.endTime - 0.04 ||
+          bgVideo.currentTime < bgCrop.startTime - 0.05
         ) {
-          // Loop cleanly before hitting ended state so last-frame cache bridges the seek
-          bgVideo.currentTime = 0.001;
+          bgVideo.currentTime = bgCrop.startTime;
         }
+      } else if (
+        Number.isFinite(bgVideo.duration) &&
+        bgVideo.duration > 0.25 &&
+        bgVideo.currentTime >= bgVideo.duration - 0.06
+      ) {
+        bgVideo.currentTime = 0.001;
       }
+    }
 
-      if (canvas) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          renderTemplateFrame({
-            ctx,
-            width: canvas.width,
-            height: canvas.height,
-            currentTime: audioRef.current?.currentTime ?? 0,
-            lyrics: currentLyrics,
-            track: currentTrack,
-            styleConfig: cfg,
-            coverImg: coverImgRef.current,
-            customBgImg: customBgImgRef.current,
-            bgVideo,
-            bgVideoCrop: bgCrop,
-            bgVideoCacheCanvas: bgVideoCacheCanvasRef.current,
-            hasCachedBgVideoFrame: hasCachedBgVideoFrameRef.current,
-            onBgVideoFrameDrawn: () => {
-              hasCachedBgVideoFrameRef.current = true;
-            },
-            cropRange: crop.enabled
-              ? { startTime: crop.startTime, endTime: crop.endTime }
-              : null,
-          });
-        }
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        renderTemplateFrame({
+          ctx,
+          width: canvas.width,
+          height: canvas.height,
+          currentTime: audioRef.current?.currentTime ?? 0,
+          lyrics: currentLyrics,
+          track: currentTrack,
+          styleConfig: cfg,
+          coverImg: coverImgRef.current,
+          customBgImg: customBgImgRef.current,
+          bgVideo,
+          bgVideoCrop: bgCrop,
+          bgVideoCacheCanvas: bgVideoCacheCanvasRef.current,
+          hasCachedBgVideoFrame: hasCachedBgVideoFrameRef.current,
+          onBgVideoFrameDrawn: () => {
+            hasCachedBgVideoFrameRef.current = true;
+          },
+          cropRange: crop.enabled
+            ? { startTime: crop.startTime, endTime: crop.endTime }
+            : null,
+        });
       }
+    }
+  }, [audioRef, bgVideoRef, canvasRef]);
 
+  // Expose drawFrame to exportService's Web Worker ticker during background-safe recording
+  useEffect(() => {
+    if (renderFrameRef) {
+      renderFrameRef.current = drawFrame;
+    }
+    return () => {
+      if (renderFrameRef && renderFrameRef.current === drawFrame) {
+        renderFrameRef.current = null;
+      }
+    };
+  }, [renderFrameRef, drawFrame]);
+
+  // Run rAF preview loop only when NOT exporting (during export, Worker ticker drives drawFrame)
+  useEffect(() => {
+    if (isExporting) return;
+
+    let rafId = 0;
+    const renderLoop = () => {
+      drawFrame();
       rafId = requestAnimationFrame(renderLoop);
     };
 
     rafId = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(rafId);
-  }, [audioRef, bgVideoRef, canvasRef]);
+  }, [drawFrame, isExporting]);
 
   const bgVideoUrl = styleConfig.customBgVideoUrl;
   const needsCors =
@@ -319,6 +339,9 @@ export function LyricCanvas({
         </span>
         <span className="rounded-md bg-zinc-800/80 px-1.5 py-0.5 sm:bg-transparent sm:px-0">
           {styleConfig.aspectRatio}
+        </span>
+        <span className="rounded-md bg-zinc-800 px-2 py-0.5 font-mono text-emerald-300">
+          {resolvedFps} fps
         </span>
         <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 text-indigo-300 ring-1 ring-indigo-500/30">
           {activePreset.badge} {activePreset.name}

@@ -12,11 +12,12 @@ describe('templates', () => {
     expect(getTemplatePreset('retro-vhs').name).toBe('Retro VHS');
   });
 
-  it('preserves aspectRatio, custom backgrounds, and showTrackHeader on template switch', () => {
+  it('preserves aspectRatio, exportFps, custom backgrounds, and showTrackHeader on switch', () => {
     const base: VideoStyleConfig = {
       template: 'classic',
       showTrackHeader: false,
       aspectRatio: '16:9',
+      exportFps: 30,
       fontFamily: 'Poppins',
       fontSize: 60,
       textColor: '#ffffff',
@@ -31,6 +32,7 @@ describe('templates', () => {
     const robloxImage = applyTemplatePreset(base, 'roblox');
     expect(robloxImage.template).toBe('roblox');
     expect(robloxImage.aspectRatio).toBe('16:9');
+    expect(robloxImage.exportFps).toBe(30);
     expect(robloxImage.backgroundType).toBe('custom-image');
     expect(robloxImage.customBgUrl).toBe('blob:http://localhost/custom-bg');
     expect(robloxImage.customBgVideoUrl).toBe('blob:http://localhost/custom-video');

@@ -28,11 +28,13 @@ import {
   saveGlobalCropLength,
 } from './utils/cropHelper';
 import { applySyncOffset, parseLrc } from './utils/lrcParser';
+import { detectVideoFps, resolveExportFps } from './utils/videoFpsDetector';
 
 const DEFAULT_STYLE: VideoStyleConfig = {
   template: 'classic',
   showTrackHeader: true,
   aspectRatio: '9:16',
+  exportFps: 'auto',
   fontFamily: 'Poppins',
   fontSize: 60,
   textColor: '#ffffff',
@@ -67,6 +69,8 @@ export function App() {
   const [autoCropMessage, setAutoCropMessage] = useState<string | null>(null);
   const [bgVideoDuration, setBgVideoDuration] = useState(0);
   const [bgVideoCrop, setBgVideoCrop] = useState<BgVideoCropConfig>(DEFAULT_BG_VIDEO_CROP);
+  const [detectedBgVideoFps, setDetectedBgVideoFps] = useState<number | null>(null);
+  const [isDetectingBgFps, setIsDetectingBgFps] = useState(false);
 
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -86,6 +90,7 @@ export function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgVideoRef = useRef<HTMLVideoElement | null>(null);
+  const renderFrameRef = useRef<(() => void) | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
   const prevUrlsRef = useRef<{
     audio?: string;
@@ -130,6 +135,35 @@ export function App() {
     }
     prevUrlsRef.current.customBgVideo = styleConfig.customBgVideoUrl;
   }, [styleConfig.customBgVideoUrl]);
+
+  // Detect native FPS of custom background video when loaded
+  useEffect(() => {
+    const url = styleConfig.customBgVideoUrl;
+    if (!url) {
+      setDetectedBgVideoFps(null);
+      setIsDetectingBgFps(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsDetectingBgFps(true);
+    void detectVideoFps(url).then((fps) => {
+      if (!cancelled) {
+        setDetectedBgVideoFps(fps);
+        setIsDetectingBgFps(false);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [styleConfig.customBgVideoUrl]);
+
+  const resolvedFpsInfo = resolveExportFps(
+    styleConfig.exportFps,
+    styleConfig.backgroundType,
+    detectedBgVideoFps
+  );
 
   useEffect(() => {
     return () => {
@@ -536,8 +570,9 @@ export function App() {
         canvas,
         audioElement: audio,
         bgVideoElement: bgVideoRef.current,
+        onRenderFrame: () => renderFrameRef.current?.(),
         filename,
-        fps: 30,
+        fps: resolvedFpsInfo.fps,
         startTime: cropConfig.enabled ? cropConfig.startTime : 0,
         endTime: cropConfig.enabled ? cropConfig.endTime : undefined,
         onProgress: setExportProgress,
@@ -663,11 +698,13 @@ export function App() {
                 audioRef={audioRef}
                 canvasRef={canvasRef}
                 bgVideoRef={bgVideoRef}
+                renderFrameRef={renderFrameRef}
                 lyrics={lyrics}
                 track={track}
                 styleConfig={styleConfig}
                 cropConfig={cropConfig}
                 bgVideoCrop={bgVideoCrop}
+                resolvedFps={resolvedFpsInfo.fps}
                 isExporting={isExporting}
                 onTogglePlay={handleTogglePlay}
                 onBgVideoDurationChange={handleBgVideoDurationChange}
@@ -753,6 +790,8 @@ export function App() {
                 config={styleConfig}
                 track={track}
                 matchedLrcTrack={matchedTrack}
+                resolvedFpsInfo={resolvedFpsInfo}
+                isDetectingBgFps={isDetectingBgFps}
                 onChange={setStyleConfig}
                 onUpdateTrackMeta={handleUpdateTrackMeta}
                 onApplyLrcMeta={handleApplyLrcMeta}

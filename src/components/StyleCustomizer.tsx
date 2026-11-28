@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Film,
+  Gauge,
   Image as ImageIcon,
   Layers,
   Music,
@@ -15,11 +16,14 @@ import {
 import { cleanTrackTag } from '../services/metadataService';
 import type { LrcLibTrack, TrackMetadata, VideoStyleConfig } from '../types';
 import { applyTemplatePreset, TEMPLATE_PRESETS } from '../utils/templates';
+import { EXPORT_FPS_OPTIONS, type ResolvedFpsInfo } from '../utils/videoFpsDetector';
 
 interface StyleCustomizerProps {
   config: VideoStyleConfig;
   track: TrackMetadata;
   matchedLrcTrack?: LrcLibTrack | null;
+  resolvedFpsInfo: ResolvedFpsInfo;
+  isDetectingBgFps: boolean;
   onChange: (next: VideoStyleConfig) => void;
   onUpdateTrackMeta: (
     patch: Partial<Pick<TrackMetadata, 'title' | 'artist' | 'coverUrl'>>
@@ -55,6 +59,8 @@ export function StyleCustomizer({
   config,
   track,
   matchedLrcTrack,
+  resolvedFpsInfo,
+  isDetectingBgFps,
   onChange,
   onUpdateTrackMeta,
   onApplyLrcMeta,
@@ -354,6 +360,47 @@ export function StyleCustomizer({
             <div className="text-[11px] opacity-75">YouTube</div>
           </button>
         </div>
+      </section>
+
+      {/* Framerate (FPS) */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between">
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
+            <Gauge className="h-3.5 w-3.5 text-indigo-400" />
+            Framerate Export
+          </label>
+          <span className="font-mono text-[11px] text-emerald-300">
+            {resolvedFpsInfo.fps} fps
+          </span>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1.5">
+          {EXPORT_FPS_OPTIONS.map((opt) => (
+            <button
+              key={String(opt)}
+              type="button"
+              disabled={disabled}
+              onClick={() => update('exportFps', opt)}
+              className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-medium transition ${
+                config.exportFps === opt
+                  ? 'border-indigo-500 bg-indigo-500/15 text-white'
+                  : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+              }`}
+            >
+              {opt === 'auto' ? 'Auto' : `${opt}fps`}
+            </button>
+          ))}
+        </div>
+
+        <p className="text-[11px] text-zinc-400">
+          {isDetectingBgFps
+            ? 'Mendeteksi FPS video background...'
+            : resolvedFpsInfo.source === 'bg-video'
+              ? `Mengikuti FPS video background (${resolvedFpsInfo.fps} fps)`
+              : resolvedFpsInfo.source === 'manual'
+                ? `Dikunci manual ke ${resolvedFpsInfo.fps} fps`
+                : 'Standar bawaan 60 fps (otomatis ikut Video BG jika ada)'}
+        </p>
       </section>
 
       {/* Animation Style */}

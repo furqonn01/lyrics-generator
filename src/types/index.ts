@@ -23,10 +23,13 @@ export type LyricAnimationStyle =
   | 'typewriter'
   | 'karaoke-fill';
 
+export type ExportFpsOption = 'auto' | 24 | 30 | 60;
+
 export interface VideoStyleConfig {
   template: VideoTemplateId;
   showTrackHeader: boolean;
   aspectRatio: '9:16' | '16:9';
+  exportFps: ExportFpsOption;
   fontFamily: string;
   fontSize: number;
   textColor: string;
