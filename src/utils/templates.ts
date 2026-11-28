@@ -92,11 +92,19 @@ export function applyTemplatePreset(
   templateId: VideoTemplateId
 ): VideoStyleConfig {
   const preset = getTemplatePreset(templateId);
-  const keepVideoBg = templateId === 'retro-vhs' && Boolean(current.customBgVideoUrl);
+
+  let backgroundType = preset.defaults.backgroundType;
+  if (current.backgroundType === 'custom-video' && Boolean(current.customBgVideoUrl)) {
+    backgroundType = 'custom-video';
+  } else if (current.backgroundType === 'custom-image' && Boolean(current.customBgUrl)) {
+    backgroundType = 'custom-image';
+  } else if (templateId === 'retro-vhs' && Boolean(current.customBgVideoUrl)) {
+    backgroundType = 'custom-video';
+  }
 
   return {
     ...preset.defaults,
-    backgroundType: keepVideoBg ? 'custom-video' : preset.defaults.backgroundType,
+    backgroundType,
     aspectRatio: current.aspectRatio,
     customBgUrl: current.customBgUrl,
     customBgVideoUrl: current.customBgVideoUrl,

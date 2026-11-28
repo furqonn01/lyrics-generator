@@ -12,8 +12,8 @@ describe('templates', () => {
     expect(getTemplatePreset('retro-vhs').name).toBe('Retro VHS');
   });
 
-  it('preserves aspectRatio, customBgUrl, customBgVideoUrl, and showTrackHeader on switch', () => {
-    const current: VideoStyleConfig = {
+  it('preserves aspectRatio, custom backgrounds, and showTrackHeader on template switch', () => {
+    const base: VideoStyleConfig = {
       template: 'classic',
       showTrackHeader: false,
       aspectRatio: '16:9',
@@ -21,24 +21,31 @@ describe('templates', () => {
       fontSize: 60,
       textColor: '#ffffff',
       highlightColor: '#ffffff',
-      backgroundType: 'cover-blur',
+      backgroundType: 'custom-image',
       backgroundColor: '#0f172a',
       customBgUrl: 'blob:http://localhost/custom-bg',
       customBgVideoUrl: 'blob:http://localhost/custom-video',
       animationStyle: 'slide-up',
     };
 
-    const robloxNext = applyTemplatePreset(current, 'roblox');
-    expect(robloxNext.template).toBe('roblox');
-    expect(robloxNext.aspectRatio).toBe('16:9');
-    expect(robloxNext.customBgUrl).toBe('blob:http://localhost/custom-bg');
-    expect(robloxNext.customBgVideoUrl).toBe('blob:http://localhost/custom-video');
-    expect(robloxNext.showTrackHeader).toBe(false);
-    expect(robloxNext.animationStyle).toBe('bounce-pop');
-    expect(robloxNext.fontFamily).toBe('Fredoka');
+    const robloxImage = applyTemplatePreset(base, 'roblox');
+    expect(robloxImage.template).toBe('roblox');
+    expect(robloxImage.aspectRatio).toBe('16:9');
+    expect(robloxImage.backgroundType).toBe('custom-image');
+    expect(robloxImage.customBgUrl).toBe('blob:http://localhost/custom-bg');
+    expect(robloxImage.customBgVideoUrl).toBe('blob:http://localhost/custom-video');
+    expect(robloxImage.showTrackHeader).toBe(false);
+    expect(robloxImage.animationStyle).toBe('bounce-pop');
+    expect(robloxImage.fontFamily).toBe('Fredoka');
 
-    const retroNext = applyTemplatePreset(current, 'retro-vhs');
-    expect(retroNext.template).toBe('retro-vhs');
-    expect(retroNext.backgroundType).toBe('custom-video');
+    const withVideo: VideoStyleConfig = { ...base, backgroundType: 'custom-video' };
+    const vinylVideo = applyTemplatePreset(withVideo, 'vinyl');
+    expect(vinylVideo.template).toBe('vinyl');
+    expect(vinylVideo.backgroundType).toBe('custom-video');
+
+    const coverMode: VideoStyleConfig = { ...base, backgroundType: 'cover-blur' };
+    const retroAutoVideo = applyTemplatePreset(coverMode, 'retro-vhs');
+    expect(retroAutoVideo.template).toBe('retro-vhs');
+    expect(retroAutoVideo.backgroundType).toBe('custom-video');
   });
 });

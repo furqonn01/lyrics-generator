@@ -66,12 +66,54 @@ function sanitizeFilename(name: string): string {
 export interface ExportVideoOptions {
   canvas: HTMLCanvasElement;
   audioElement: HTMLAudioElement;
+  bgVideoElement?: HTMLVideoElement | null;
   filename: string;
   fps?: number;
   startTime?: number;
   endTime?: number;
   onProgress: (progress: ExportProgress) => void;
   signal?: AbortSignal;
+}
+
+async function waitForVideoFrameReady(video: HTMLVideoElement | null | undefined) {
+  if (!video || !video.src) return;
+  if (!video.seeking && video.readyState >= 2) return;
+
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      video.removeEventListener('seeked', checkReady);
+      video.removeEventListener('canplay', checkReady);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const checkReady = () => {
+      if (!video.seeking && video.readyState >= 2) {
+        finish();
+      }
+    };
+    const timer = window.setTimeout(finish, 1200);
+    video.addEventListener('seeked', checkReady);
+    video.addEventListener('canplay', checkReady);
+    checkReady();
+  });
+}
+
+function waitAnimationFrames(count = 2): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count;
+    const step = () => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        resolve();
+      } else {
+        requestAnimationFrame(step);
+      }
+    };
+    requestAnimationFrame(step);
+  });
 }
 
 /**
@@ -81,6 +123,7 @@ export interface ExportVideoOptions {
 export async function exportLyricVideo({
   canvas,
   audioElement,
+  bgVideoElement,
   filename,
   fps = 30,
   startTime = 0,
@@ -169,6 +212,10 @@ export async function exportLyricVideo({
     audioElement.currentTime = clipStart;
   }
 
+  // Wait for any background <video> seek & paint the first canvas frame before recording starts
+  await waitForVideoFrameReady(bgVideoElement);
+  await waitAnimationFrames(2);
+
   return new Promise<void>((resolve, reject) => {
     let progressTimer: number | null = null;
     let settled = false;
@@ -191,6 +238,7 @@ export async function exportLyricVideo({
       if (settled || stopping) return;
       stopping = true;
       audioElement.pause();
+      bgVideoElement?.pause();
       onProgress({
         status: 'finalizing',
         percent: 99,

@@ -85,6 +85,7 @@ export function App() {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
   const prevUrlsRef = useRef<{
     audio?: string;
@@ -534,6 +535,7 @@ export function App() {
       await exportLyricVideo({
         canvas,
         audioElement: audio,
+        bgVideoElement: bgVideoRef.current,
         filename,
         fps: 30,
         startTime: cropConfig.enabled ? cropConfig.startTime : 0,
@@ -626,7 +628,6 @@ export function App() {
                 t >= cropConfig.endTime
               ) {
                 e.currentTarget.pause();
-                e.currentTarget.currentTime = cropConfig.endTime;
                 setCurrentTime(cropConfig.endTime);
               }
             }}
@@ -661,6 +662,7 @@ export function App() {
               <LyricCanvas
                 audioRef={audioRef}
                 canvasRef={canvasRef}
+                bgVideoRef={bgVideoRef}
                 lyrics={lyrics}
                 track={track}
                 styleConfig={styleConfig}

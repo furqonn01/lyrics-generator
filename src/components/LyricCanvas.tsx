@@ -13,6 +13,7 @@ import { getTemplatePreset } from '../utils/templates';
 interface LyricCanvasProps {
   audioRef: RefObject<HTMLAudioElement | null>;
   canvasRef: RefObject<HTMLCanvasElement | null>;
+  bgVideoRef?: RefObject<HTMLVideoElement | null>;
   lyrics: LyricLine[];
   track: TrackMetadata;
   styleConfig: VideoStyleConfig;
@@ -25,7 +26,8 @@ interface LyricCanvasProps {
 
 function loadSafeImage(
   url: string | null,
-  onReady: (img: HTMLImageElement | null) => void
+  onReady: (img: HTMLImageElement | null) => void,
+  keepPreviousWhileLoading = false
 ): () => void {
   if (!url) {
     onReady(null);
@@ -47,7 +49,7 @@ function loadSafeImage(
   };
 
   img.onerror = () => {
-    if (!cancelled) {
+    if (!cancelled && !keepPreviousWhileLoading) {
       onReady(null);
     }
   };
@@ -62,6 +64,7 @@ function loadSafeImage(
 export function LyricCanvas({
   audioRef,
   canvasRef,
+  bgVideoRef: externalBgVideoRef,
   lyrics,
   track,
   styleConfig,
@@ -73,9 +76,13 @@ export function LyricCanvas({
 }: LyricCanvasProps) {
   const coverImgRef = useRef<HTMLImageElement | null>(null);
   const customBgImgRef = useRef<HTMLImageElement | null>(null);
-  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
-  const latestPropsRef = useRef({ lyrics, track, styleConfig, cropConfig, bgVideoCrop });
+  const internalBgVideoRef = useRef<HTMLVideoElement | null>(null);
+  const bgVideoRef = externalBgVideoRef ?? internalBgVideoRef;
 
+  const bgVideoCacheCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasCachedBgVideoFrameRef = useRef(false);
+
+  const latestPropsRef = useRef({ lyrics, track, styleConfig, cropConfig, bgVideoCrop });
   latestPropsRef.current = { lyrics, track, styleConfig, cropConfig, bgVideoCrop };
 
   useEffect(() => {
@@ -85,10 +92,19 @@ export function LyricCanvas({
   }, [track.coverUrl]);
 
   useEffect(() => {
-    return loadSafeImage(styleConfig.customBgUrl, (img) => {
-      customBgImgRef.current = img;
-    });
+    return loadSafeImage(
+      styleConfig.customBgUrl,
+      (img) => {
+        customBgImgRef.current = img;
+      },
+      true
+    );
   }, [styleConfig.customBgUrl]);
+
+  // Reset cached video frame only when the video source itself changes or is cleared
+  useEffect(() => {
+    hasCachedBgVideoFrameRef.current = false;
+  }, [styleConfig.customBgVideoUrl]);
 
   // Synchronize optional background <video> playback & seek position with <audio>
   useEffect(() => {
@@ -104,7 +120,11 @@ export function LyricCanvas({
         bgCrop,
         video.duration
       );
-      if (Number.isFinite(target) && video.readyState >= 1) {
+      if (
+        Number.isFinite(target) &&
+        video.readyState >= 1 &&
+        Math.abs(video.currentTime - target) > 0.12
+      ) {
         video.currentTime = target;
       }
     };
@@ -138,7 +158,7 @@ export function LyricCanvas({
       audio.removeEventListener('seeked', handleSeeked);
       video.pause();
     };
-  }, [audioRef, styleConfig.customBgVideoUrl]);
+  }, [audioRef, bgVideoRef, styleConfig.customBgVideoUrl]);
 
   // Live preview when dragging Background Video trim sliders while audio is paused
   useEffect(() => {
@@ -157,6 +177,7 @@ export function LyricCanvas({
     }
   }, [
     audioRef,
+    bgVideoRef,
     styleConfig.customBgVideoUrl,
     bgVideoCrop.enabled,
     bgVideoCrop.startTime,
@@ -178,6 +199,10 @@ export function LyricCanvas({
   useEffect(() => {
     let rafId = 0;
 
+    if (!bgVideoCacheCanvasRef.current && typeof document !== 'undefined') {
+      bgVideoCacheCanvasRef.current = document.createElement('canvas');
+    }
+
     const renderLoop = () => {
       const canvas = canvasRef.current;
       const bgVideo = bgVideoRef.current;
@@ -189,18 +214,22 @@ export function LyricCanvas({
         bgVideoCrop: bgCrop,
       } = latestPropsRef.current;
 
-      // Frame-accurate looping within trimmed background video range
-      if (
-        bgVideo &&
-        !bgVideo.paused &&
-        bgCrop.enabled &&
-        bgCrop.endTime > bgCrop.startTime
-      ) {
-        if (
-          bgVideo.currentTime >= bgCrop.endTime - 0.04 ||
-          bgVideo.currentTime < bgCrop.startTime - 0.05
+      // Frame-accurate looping within trimmed or full background video range
+      if (bgVideo && !bgVideo.paused && !bgVideo.seeking) {
+        if (bgCrop.enabled && bgCrop.endTime > bgCrop.startTime) {
+          if (
+            bgVideo.currentTime >= bgCrop.endTime - 0.04 ||
+            bgVideo.currentTime < bgCrop.startTime - 0.05
+          ) {
+            bgVideo.currentTime = bgCrop.startTime;
+          }
+        } else if (
+          Number.isFinite(bgVideo.duration) &&
+          bgVideo.duration > 0.25 &&
+          bgVideo.currentTime >= bgVideo.duration - 0.06
         ) {
-          bgVideo.currentTime = bgCrop.startTime;
+          // Loop cleanly before hitting ended state so last-frame cache bridges the seek
+          bgVideo.currentTime = 0.001;
         }
       }
 
@@ -219,6 +248,11 @@ export function LyricCanvas({
             customBgImg: customBgImgRef.current,
             bgVideo,
             bgVideoCrop: bgCrop,
+            bgVideoCacheCanvas: bgVideoCacheCanvasRef.current,
+            hasCachedBgVideoFrame: hasCachedBgVideoFrameRef.current,
+            onBgVideoFrameDrawn: () => {
+              hasCachedBgVideoFrameRef.current = true;
+            },
             cropRange: crop.enabled
               ? { startTime: crop.startTime, endTime: crop.endTime }
               : null,
@@ -231,7 +265,7 @@ export function LyricCanvas({
 
     rafId = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(rafId);
-  }, [audioRef, canvasRef]);
+  }, [audioRef, bgVideoRef, canvasRef]);
 
   const bgVideoUrl = styleConfig.customBgVideoUrl;
   const needsCors =

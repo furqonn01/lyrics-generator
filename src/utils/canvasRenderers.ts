@@ -18,6 +18,9 @@ export interface RenderFrameParams {
   customBgImg: HTMLImageElement | null;
   bgVideo?: HTMLVideoElement | null;
   bgVideoCrop?: BgVideoCropConfig | null;
+  bgVideoCacheCanvas?: HTMLCanvasElement | null;
+  hasCachedBgVideoFrame?: boolean;
+  onBgVideoFrameDrawn?: () => void;
   cropRange?: { startTime: number; endTime: number } | null;
 }
 
@@ -97,9 +100,16 @@ export function drawCoverVideo(
   targetY: number,
   targetW: number,
   targetH: number,
-  bgCrop?: BgVideoCropConfig | null
+  bgCrop?: BgVideoCropConfig | null,
+  bgVideoCacheCanvas?: HTMLCanvasElement | null,
+  onBgVideoFrameDrawn?: () => void
 ) {
-  if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+  if (
+    video.seeking ||
+    video.readyState < 2 ||
+    video.videoWidth <= 0 ||
+    video.videoHeight <= 0
+  ) {
     return false;
   }
 
@@ -119,6 +129,20 @@ export function drawCoverVideo(
   ctx.clip();
   ctx.drawImage(video, drawX, drawY, drawW, drawH);
   ctx.restore();
+
+  if (bgVideoCacheCanvas && targetW > 0 && targetH > 0) {
+    if (bgVideoCacheCanvas.width !== targetW || bgVideoCacheCanvas.height !== targetH) {
+      bgVideoCacheCanvas.width = targetW;
+      bgVideoCacheCanvas.height = targetH;
+    }
+    const cacheCtx = bgVideoCacheCanvas.getContext('2d');
+    if (cacheCtx) {
+      cacheCtx.clearRect(0, 0, targetW, targetH);
+      cacheCtx.drawImage(video, drawX - targetX, drawY - targetY, drawW, drawH);
+      onBgVideoFrameDrawn?.();
+    }
+  }
+
   return true;
 }
 
@@ -157,24 +181,70 @@ function drawBackgroundLayer(
   bgVideo: HTMLVideoElement | null | undefined,
   brightness = 0.45,
   videoScrim = 'rgba(0, 0, 0, 0.35)',
-  bgVideoCrop: BgVideoCropConfig | null | undefined = null
+  bgVideoCrop: BgVideoCropConfig | null | undefined = null,
+  bgVideoCacheCanvas: HTMLCanvasElement | null | undefined = null,
+  hasCachedBgVideoFrame = false,
+  onBgVideoFrameDrawn?: () => void
 ) {
   ctx.save();
-  if (
-    cfg.backgroundType === 'custom-video' &&
-    bgVideo &&
-    drawCoverVideo(ctx, bgVideo, 0, 0, w, h, bgVideoCrop)
-  ) {
-    ctx.fillStyle = videoScrim;
-    ctx.fillRect(0, 0, w, h);
+  if (cfg.backgroundType === 'custom-video') {
+    if (
+      bgVideo &&
+      drawCoverVideo(
+        ctx,
+        bgVideo,
+        0,
+        0,
+        w,
+        h,
+        bgVideoCrop,
+        bgVideoCacheCanvas,
+        onBgVideoFrameDrawn
+      )
+    ) {
+      ctx.fillStyle = videoScrim;
+      ctx.fillRect(0, 0, w, h);
+    } else if (
+      bgVideoCacheCanvas &&
+      hasCachedBgVideoFrame &&
+      bgVideoCacheCanvas.width > 0 &&
+      bgVideoCacheCanvas.height > 0
+    ) {
+      // Hold last decoded video frame while seeking / looping so template BG never flashes
+      ctx.drawImage(bgVideoCacheCanvas, 0, 0, w, h);
+      ctx.fillStyle = videoScrim;
+      ctx.fillRect(0, 0, w, h);
+    } else if (cfg.customBgVideoUrl) {
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, w, h);
+    } else if (coverImg) {
+      ctx.save();
+      ctx.filter = `blur(30px) brightness(${brightness})`;
+      drawCoverImage(ctx, coverImg, -80, -80, w + 160, h + 160);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, w, h);
+    }
   } else if (cfg.backgroundType === 'solid') {
     ctx.fillStyle = cfg.backgroundColor || '#0f172a';
     ctx.fillRect(0, 0, w, h);
-  } else if (cfg.backgroundType === 'custom-image' && customBgImg) {
-    drawCoverImage(ctx, customBgImg, 0, 0, w, h);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-    ctx.fillRect(0, 0, w, h);
-  } else if (coverImg && (cfg.backgroundType === 'cover-blur' || cfg.backgroundType === 'custom-video')) {
+  } else if (cfg.backgroundType === 'custom-image') {
+    if (customBgImg && customBgImg.complete && customBgImg.naturalWidth > 0) {
+      drawCoverImage(ctx, customBgImg, 0, 0, w, h);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+      ctx.fillRect(0, 0, w, h);
+    } else if (cfg.customBgUrl) {
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, w, h);
+    } else {
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, cfg.backgroundColor || '#0f172a');
+      grad.addColorStop(1, '#09090b');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
+  } else if (coverImg) {
     ctx.save();
     ctx.filter = `blur(30px) brightness(${brightness})`;
     drawCoverImage(ctx, coverImg, -80, -80, w + 160, h + 160);
@@ -591,6 +661,9 @@ function renderClassicTemplate(p: RenderFrameParams, activeIdx: number) {
     customBgImg,
     bgVideo,
     bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn,
     cropRange,
   } = p;
   const isPortrait = cfg.aspectRatio === '9:16';
@@ -605,7 +678,10 @@ function renderClassicTemplate(p: RenderFrameParams, activeIdx: number) {
     bgVideo,
     0.45,
     'rgba(0, 0, 0, 0.35)',
-    bgVideoCrop
+    bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn
   );
   drawTrackHeader(ctx, w, isPortrait, cfg, track, coverImg, false);
 
@@ -685,6 +761,9 @@ function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
     customBgImg,
     bgVideo,
     bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn,
     cropRange,
   } = p;
   const isPortrait = cfg.aspectRatio === '9:16';
@@ -699,7 +778,10 @@ function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
     bgVideo,
     0.55,
     'rgba(0, 0, 0, 0.35)',
-    bgVideoCrop
+    bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn
   );
   ctx.save();
   const skyOverlay = ctx.createLinearGradient(0, 0, 0, h * 0.78);
@@ -1026,6 +1108,9 @@ function renderVinylTemplate(p: RenderFrameParams, activeIdx: number) {
     customBgImg,
     bgVideo,
     bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn,
     cropRange,
   } = p;
   const isPortrait = cfg.aspectRatio === '9:16';
@@ -1040,7 +1125,10 @@ function renderVinylTemplate(p: RenderFrameParams, activeIdx: number) {
     bgVideo,
     0.36,
     'rgba(0, 0, 0, 0.35)',
-    bgVideoCrop
+    bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn
   );
 
   ctx.save();
@@ -1187,6 +1275,9 @@ function renderRetroVhsTemplate(p: RenderFrameParams, activeIdx: number) {
     customBgImg,
     bgVideo,
     bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn,
     cropRange,
   } = p;
   const isPortrait = cfg.aspectRatio === '9:16';
@@ -1201,7 +1292,10 @@ function renderRetroVhsTemplate(p: RenderFrameParams, activeIdx: number) {
     bgVideo,
     0.42,
     'rgba(12, 10, 20, 0.30)',
-    bgVideoCrop
+    bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn
   );
 
   // Subtle CRT Scanlines
