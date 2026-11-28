@@ -16,7 +16,11 @@ import {
 import { cleanTrackTag } from '../services/metadataService';
 import type { LrcLibTrack, TrackMetadata, VideoStyleConfig } from '../types';
 import { applyTemplatePreset, TEMPLATE_PRESETS } from '../utils/templates';
-import { EXPORT_FPS_OPTIONS, type ResolvedFpsInfo } from '../utils/videoFpsDetector';
+import {
+  EXPORT_FPS_OPTIONS,
+  EXPORT_RESOLUTION_OPTIONS,
+  type ResolvedFpsInfo,
+} from '../utils/videoFpsDetector';
 
 interface StyleCustomizerProps {
   config: VideoStyleConfig;
@@ -399,8 +403,32 @@ export function StyleCustomizer({
               ? `Mengikuti FPS video background (${resolvedFpsInfo.fps} fps)`
               : resolvedFpsInfo.source === 'manual'
                 ? `Dikunci manual ke ${resolvedFpsInfo.fps} fps`
-                : 'Standar bawaan 60 fps (otomatis ikut Video BG jika ada)'}
+                : 'Standar ringan 30 fps (otomatis ikut Video BG jika ada)'}
         </p>
+
+        <div className="space-y-1.5 pt-1">
+          <span className="text-[11px] font-medium text-zinc-400">Resolusi Export</span>
+          <div className="grid grid-cols-2 gap-2">
+            {EXPORT_RESOLUTION_OPTIONS.map((resOpt) => (
+              <button
+                key={resOpt}
+                type="button"
+                disabled={disabled}
+                onClick={() => update('exportResolution', resOpt)}
+                className={`rounded-xl border px-2.5 py-1.5 text-left transition ${
+                  config.exportResolution === resOpt
+                    ? 'border-indigo-500 bg-indigo-500/15 text-white'
+                    : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+                }`}
+              >
+                <div className="font-mono text-xs font-bold">{resOpt}</div>
+                <div className="text-[10px] opacity-75">
+                  {resOpt === '720p' ? 'Ringan & Cepat' : 'Full HD'}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
       </section>
 
       {/* Animation Style */}

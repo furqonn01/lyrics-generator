@@ -1,7 +1,45 @@
-import type { ExportFpsOption, VideoStyleConfig } from '../types';
+import type { ExportFpsOption, ExportResolutionOption, VideoStyleConfig } from '../types';
 
-export const DEFAULT_EXPORT_FPS = 60;
+export const DEFAULT_EXPORT_FPS = 30;
 export const EXPORT_FPS_OPTIONS: ExportFpsOption[] = ['auto', 24, 30, 60];
+export const EXPORT_RESOLUTION_OPTIONS: ExportResolutionOption[] = ['720p', '1080p'];
+
+export interface CanvasResolutionInfo {
+  logicalWidth: number;
+  logicalHeight: number;
+  physicalWidth: number;
+  physicalHeight: number;
+  scale: number;
+}
+
+export function getCanvasResolution(
+  aspectRatio: VideoStyleConfig['aspectRatio'],
+  resolution: ExportResolutionOption = '720p'
+): CanvasResolutionInfo {
+  const isPortrait = aspectRatio === '9:16';
+  const logicalWidth = isPortrait ? 1080 : 1920;
+  const logicalHeight = isPortrait ? 1920 : 1080;
+
+  if (resolution === '1080p') {
+    return {
+      logicalWidth,
+      logicalHeight,
+      physicalWidth: logicalWidth,
+      physicalHeight: logicalHeight,
+      scale: 1,
+    };
+  }
+
+  const physicalWidth = isPortrait ? 720 : 1280;
+  const physicalHeight = isPortrait ? 1280 : 720;
+  return {
+    logicalWidth,
+    logicalHeight,
+    physicalWidth,
+    physicalHeight,
+    scale: physicalWidth / logicalWidth,
+  };
+}
 
 export interface ResolvedFpsInfo {
   fps: number;

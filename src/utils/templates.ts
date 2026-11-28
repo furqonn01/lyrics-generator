@@ -8,7 +8,12 @@ export interface TemplatePreset {
   previewGradient: string;
   defaults: Omit<
     VideoStyleConfig,
-    'aspectRatio' | 'exportFps' | 'customBgUrl' | 'customBgVideoUrl' | 'showTrackHeader'
+    | 'aspectRatio'
+    | 'exportFps'
+    | 'exportResolution'
+    | 'customBgUrl'
+    | 'customBgVideoUrl'
+    | 'showTrackHeader'
   >;
 }
 
@@ -107,6 +112,7 @@ export function applyTemplatePreset(
     backgroundType,
     aspectRatio: current.aspectRatio,
     exportFps: current.exportFps,
+    exportResolution: current.exportResolution,
     customBgUrl: current.customBgUrl,
     customBgVideoUrl: current.customBgVideoUrl,
     showTrackHeader: current.showTrackHeader,

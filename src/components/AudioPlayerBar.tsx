@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Film,
+  Gauge,
   Loader2,
   Pause,
   Play,
@@ -12,7 +13,13 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { BgVideoCropConfig, CropConfig, ExportProgress } from '../types';
+import type {
+  BgVideoCropConfig,
+  CropConfig,
+  ExportFpsOption,
+  ExportProgress,
+  ExportResolutionOption,
+} from '../types';
 import { CROP_LENGTH_PRESETS } from '../utils/cropHelper';
 import { formatTime } from '../utils/lrcParser';
 
@@ -28,6 +35,9 @@ interface AudioPlayerBarProps {
   hasBgVideo: boolean;
   bgVideoDuration: number;
   bgVideoCrop: BgVideoCropConfig;
+  exportFps: ExportFpsOption;
+  resolvedFps: number;
+  exportResolution: ExportResolutionOption;
   onTogglePlay: () => void;
   onRestart: () => void;
   onSeek: (time: number) => void;
@@ -43,6 +53,8 @@ interface AudioPlayerBarProps {
   onChangeBgVideoCrop: (next: BgVideoCropConfig) => void;
   onUploadBgVideo: (file: File) => void;
   onResetBgVideoCrop: () => void;
+  onChangeExportFps: (fps: ExportFpsOption) => void;
+  onChangeExportResolution: (res: ExportResolutionOption) => void;
 }
 
 export function AudioPlayerBar({
@@ -57,6 +69,9 @@ export function AudioPlayerBar({
   hasBgVideo,
   bgVideoDuration,
   bgVideoCrop,
+  exportFps,
+  resolvedFps,
+  exportResolution,
   onTogglePlay,
   onRestart,
   onSeek,
@@ -72,6 +87,8 @@ export function AudioPlayerBar({
   onChangeBgVideoCrop,
   onUploadBgVideo,
   onResetBgVideoCrop,
+  onChangeExportFps,
+  onChangeExportResolution,
 }: AudioPlayerBarProps) {
   const [isMobileCropOpen, setIsMobileCropOpen] = useState(false);
   const bgVideoInputRef = useRef<HTMLInputElement>(null);
@@ -522,7 +539,7 @@ export function AudioPlayerBar({
         </div>
 
         {/* Export Button or Progress */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           {isExporting ? (
             <div className="flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1.5 sm:gap-3 sm:px-3 sm:py-2">
               <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
@@ -548,20 +565,68 @@ export function AudioPlayerBar({
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              disabled={duration <= 0}
-              onClick={onExportVideo}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:opacity-40 sm:gap-2 sm:px-4 sm:py-2.5"
-            >
-              <Film className="h-4 w-4" />
-              <span className="hidden sm:inline">
-                {cropConfig.enabled ? `Export Klip (${Math.round(clipSpan)}d)` : 'Export Video'}
-              </span>
-              <span className="sm:hidden">
-                {cropConfig.enabled ? `Export ${Math.round(clipSpan)}d` : 'Export'}
-              </span>
-            </button>
+            <>
+              <div className="flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950/80 px-1.5 py-1 sm:px-2">
+                <Gauge className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <select
+                  aria-label="Pilih FPS Export"
+                  value={String(exportFps)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onChangeExportFps(
+                      val === 'auto' ? 'auto' : (Number(val) as 24 | 30 | 60)
+                    );
+                  }}
+                  title="Framerate Export (FPS)"
+                  className="bg-transparent font-mono text-[11px] font-medium text-zinc-200 focus:outline-none"
+                >
+                  <option value="auto" className="bg-zinc-900 text-zinc-100">
+                    Auto ({resolvedFps}fps)
+                  </option>
+                  <option value="24" className="bg-zinc-900 text-zinc-100">
+                    24 fps
+                  </option>
+                  <option value="30" className="bg-zinc-900 text-zinc-100">
+                    30 fps
+                  </option>
+                  <option value="60" className="bg-zinc-900 text-zinc-100">
+                    60 fps
+                  </option>
+                </select>
+                <span className="h-3.5 w-px bg-zinc-800" />
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeExportResolution(
+                      exportResolution === '720p' ? '1080p' : '720p'
+                    )
+                  }
+                  title="Resolusi Export: 720p (Ringan) / 1080p (Full HD)"
+                  className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold transition ${
+                    exportResolution === '720p'
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-indigo-500/20 text-indigo-300'
+                  }`}
+                >
+                  {exportResolution}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={duration <= 0}
+                onClick={onExportVideo}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:opacity-40 sm:gap-2 sm:px-4 sm:py-2.5"
+              >
+                <Film className="h-4 w-4" />
+                <span className="hidden sm:inline">
+                  {cropConfig.enabled ? `Export Klip (${Math.round(clipSpan)}d)` : 'Export Video'}
+                </span>
+                <span className="sm:hidden">
+                  {cropConfig.enabled ? `Export ${Math.round(clipSpan)}d` : 'Export'}
+                </span>
+              </button>
+            </>
           )}
         </div>
       </div>

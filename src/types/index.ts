@@ -25,11 +25,14 @@ export type LyricAnimationStyle =
 
 export type ExportFpsOption = 'auto' | 24 | 30 | 60;
 
+export type ExportResolutionOption = '720p' | '1080p';
+
 export interface VideoStyleConfig {
   template: VideoTemplateId;
   showTrackHeader: boolean;
   aspectRatio: '9:16' | '16:9';
   exportFps: ExportFpsOption;
+  exportResolution: ExportResolutionOption;
   fontFamily: string;
   fontSize: number;
   textColor: string;

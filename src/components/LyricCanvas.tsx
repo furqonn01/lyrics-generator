@@ -6,9 +6,15 @@ import type {
   TrackMetadata,
   VideoStyleConfig,
 } from '../types';
-import { renderTemplateFrame } from '../utils/canvasRenderers';
+import {
+  createCanvasRenderCache,
+  drawCoverVideo,
+  renderTemplateFrame,
+  type CanvasRenderCache,
+} from '../utils/canvasRenderers';
 import { computeBgVideoPlaybackTime } from '../utils/cropHelper';
 import { getTemplatePreset } from '../utils/templates';
+import { getCanvasResolution } from '../utils/videoFpsDetector';
 
 interface LyricCanvasProps {
   audioRef: RefObject<HTMLAudioElement | null>;
@@ -85,9 +91,32 @@ export function LyricCanvas({
 
   const bgVideoCacheCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hasCachedBgVideoFrameRef = useRef(false);
+  const renderCacheRef = useRef<CanvasRenderCache | null>(null);
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
 
-  const latestPropsRef = useRef({ lyrics, track, styleConfig, cropConfig, bgVideoCrop });
-  latestPropsRef.current = { lyrics, track, styleConfig, cropConfig, bgVideoCrop };
+  const isPortrait = styleConfig.aspectRatio === '9:16';
+  const resolution = getCanvasResolution(
+    styleConfig.aspectRatio,
+    styleConfig.exportResolution
+  );
+  const activePreset = getTemplatePreset(styleConfig.template);
+
+  const latestPropsRef = useRef({
+    lyrics,
+    track,
+    styleConfig,
+    cropConfig,
+    bgVideoCrop,
+    resolution,
+  });
+  latestPropsRef.current = {
+    lyrics,
+    track,
+    styleConfig,
+    cropConfig,
+    bgVideoCrop,
+    resolution,
+  };
 
   useEffect(() => {
     return loadSafeImage(track.coverUrl, (img) => {
@@ -188,24 +217,30 @@ export function LyricCanvas({
     bgVideoCrop.endTime,
   ]);
 
-  const isPortrait = styleConfig.aspectRatio === '9:16';
-  const canvasWidth = isPortrait ? 1080 : 1920;
-  const canvasHeight = isPortrait ? 1920 : 1080;
-  const activePreset = getTemplatePreset(styleConfig.template);
-
+  // Resize canvas only when NOT exporting to avoid resetting captureStream() mid-recording
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.width = canvasWidth;
-    canvas.height = canvasHeight;
-  }, [canvasRef, canvasWidth, canvasHeight]);
+    if (!canvas || isExporting) return;
+    if (
+      canvas.width !== resolution.physicalWidth ||
+      canvas.height !== resolution.physicalHeight
+    ) {
+      canvas.width = resolution.physicalWidth;
+      canvas.height = resolution.physicalHeight;
+      ctxRef.current = null;
+    }
+  }, [canvasRef, resolution.physicalWidth, resolution.physicalHeight, isExporting]);
 
   const drawFrame = useCallback(() => {
     if (!bgVideoCacheCanvasRef.current && typeof document !== 'undefined') {
       bgVideoCacheCanvasRef.current = document.createElement('canvas');
     }
+    if (!renderCacheRef.current) {
+      renderCacheRef.current = createCanvasRenderCache();
+    }
 
     const canvas = canvasRef.current;
+    const audio = audioRef.current;
     const bgVideo = bgVideoRef.current;
     const {
       lyrics: currentLyrics,
@@ -213,34 +248,85 @@ export function LyricCanvas({
       styleConfig: cfg,
       cropConfig: crop,
       bgVideoCrop: bgCrop,
+      resolution: res,
     } = latestPropsRef.current;
 
-    // Frame-accurate looping within trimmed or full background video range
-    if (bgVideo && !bgVideo.paused && !bgVideo.seeking) {
-      if (bgCrop.enabled && bgCrop.endTime > bgCrop.startTime) {
-        if (
-          bgVideo.currentTime >= bgCrop.endTime - 0.04 ||
-          bgVideo.currentTime < bgCrop.startTime - 0.05
-        ) {
-          bgVideo.currentTime = bgCrop.startTime;
-        }
-      } else if (
-        Number.isFinite(bgVideo.duration) &&
-        bgVideo.duration > 0.25 &&
-        bgVideo.currentTime >= bgVideo.duration - 0.06
+    let captureBgSnapshot = !hasCachedBgVideoFrameRef.current;
+
+    if (bgVideo && cfg.backgroundType === 'custom-video') {
+      // Keep background video playing whenever audio is playing
+      if (
+        audio &&
+        !audio.paused &&
+        bgVideo.paused &&
+        bgVideo.readyState >= 2 &&
+        !bgVideo.seeking
       ) {
-        bgVideo.currentTime = 0.001;
+        void bgVideo.play().catch(() => {});
+      }
+
+      // Frame-accurate looping within trimmed or full background video range
+      if (!bgVideo.paused && !bgVideo.seeking) {
+        let nextSeekTarget: number | null = null;
+        if (bgCrop.enabled && bgCrop.endTime > bgCrop.startTime) {
+          if (
+            bgVideo.currentTime >= bgCrop.endTime - 0.04 ||
+            bgVideo.currentTime < bgCrop.startTime - 0.05
+          ) {
+            nextSeekTarget = bgCrop.startTime;
+          }
+        } else if (
+          Number.isFinite(bgVideo.duration) &&
+          bgVideo.duration > 0.25 &&
+          bgVideo.currentTime >= bgVideo.duration - 0.06
+        ) {
+          nextSeekTarget = 0.001;
+        }
+
+        if (nextSeekTarget !== null) {
+          // Snapshot current decoded frame immediately before seeking so looping never flashes
+          const cacheCanvas = bgVideoCacheCanvasRef.current;
+          if (cacheCanvas && bgVideo.readyState >= 2 && bgVideo.videoWidth > 0) {
+            const pw = Math.max(1, Math.round(res.logicalWidth * res.scale));
+            const ph = Math.max(1, Math.round(res.logicalHeight * res.scale));
+            if (cacheCanvas.width !== pw || cacheCanvas.height !== ph) {
+              cacheCanvas.width = pw;
+              cacheCanvas.height = ph;
+            }
+            const cacheCtx = cacheCanvas.getContext('2d');
+            if (cacheCtx) {
+              cacheCtx.setTransform(res.scale, 0, 0, res.scale, 0, 0);
+              cacheCtx.clearRect(0, 0, res.logicalWidth, res.logicalHeight);
+              drawCoverVideo(
+                cacheCtx,
+                bgVideo,
+                0,
+                0,
+                res.logicalWidth,
+                res.logicalHeight,
+                bgCrop
+              );
+              hasCachedBgVideoFrameRef.current = true;
+              captureBgSnapshot = false;
+            }
+          }
+          bgVideo.currentTime = nextSeekTarget;
+        }
       }
     }
 
     if (canvas) {
-      const ctx = canvas.getContext('2d');
+      if (!ctxRef.current || ctxRef.current.canvas !== canvas) {
+        ctxRef.current = canvas.getContext('2d', { alpha: false });
+      }
+      const ctx = ctxRef.current;
       if (ctx) {
+        ctx.setTransform(res.scale, 0, 0, res.scale, 0, 0);
         renderTemplateFrame({
           ctx,
-          width: canvas.width,
-          height: canvas.height,
-          currentTime: audioRef.current?.currentTime ?? 0,
+          width: res.logicalWidth,
+          height: res.logicalHeight,
+          currentTime: audio?.currentTime ?? 0,
           lyrics: currentLyrics,
           track: currentTrack,
           styleConfig: cfg,
@@ -253,6 +339,9 @@ export function LyricCanvas({
           onBgVideoFrameDrawn: () => {
             hasCachedBgVideoFrameRef.current = true;
           },
+          captureBgVideoSnapshot: captureBgSnapshot,
+          renderScale: res.scale,
+          renderCache: renderCacheRef.current,
           cropRange: crop.enabled
             ? { startTime: crop.startTime, endTime: crop.endTime }
             : null,
@@ -303,6 +392,7 @@ export function LyricCanvas({
           muted
           loop
           playsInline
+          aria-hidden="true"
           crossOrigin={needsCors ? 'anonymous' : undefined}
           onLoadedMetadata={(e) => {
             const video = e.currentTarget;
@@ -329,13 +419,13 @@ export function LyricCanvas({
               void video.play().catch(() => {});
             }
           }}
-          className="hidden"
+          className="pointer-events-none fixed -left-[9999px] top-0 h-px w-px opacity-0"
         />
       )}
 
       <div className="mb-1.5 flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-zinc-400 sm:mb-2 sm:gap-2 sm:text-xs">
         <span className="hidden rounded-md bg-zinc-800 px-2 py-0.5 font-mono text-zinc-300 sm:inline-block">
-          {canvasWidth} × {canvasHeight}
+          {resolution.physicalWidth} × {resolution.physicalHeight}
         </span>
         <span className="rounded-md bg-zinc-800/80 px-1.5 py-0.5 sm:bg-transparent sm:px-0">
           {styleConfig.aspectRatio}

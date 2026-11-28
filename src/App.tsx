@@ -35,6 +35,7 @@ const DEFAULT_STYLE: VideoStyleConfig = {
   showTrackHeader: true,
   aspectRatio: '9:16',
   exportFps: 'auto',
+  exportResolution: '720p',
   fontFamily: 'Poppins',
   fontSize: 60,
   textColor: '#ffffff',
@@ -92,6 +93,7 @@ export function App() {
   const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const renderFrameRef = useRef<(() => void) | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const isExportingRef = useRef(false);
   const prevUrlsRef = useRef<{
     audio?: string;
     cover?: string | null;
@@ -378,6 +380,8 @@ export function App() {
     setStyleConfig((prev) => ({
       ...DEFAULT_STYLE,
       aspectRatio: prev.aspectRatio,
+      exportFps: prev.exportFps,
+      exportResolution: prev.exportResolution,
     }));
   };
 
@@ -557,6 +561,7 @@ export function App() {
 
     const controller = new AbortController();
     exportAbortRef.current = controller;
+    isExportingRef.current = true;
 
     const baseName = track.artist
       ? `${track.artist} - ${track.title} (Lyric Video)`
@@ -588,7 +593,11 @@ export function App() {
         message: err instanceof Error ? err.message : 'Export gagal.',
       });
     } finally {
+      isExportingRef.current = false;
       exportAbortRef.current = null;
+      if (audioRef.current) {
+        setCurrentTime(audioRef.current.currentTime);
+      }
     }
   };
 
@@ -653,11 +662,11 @@ export function App() {
             onPause={() => setIsPlaying(false)}
             onEnded={() => setIsPlaying(false)}
             onTimeUpdate={(e) => {
+              if (isExportingRef.current) return;
               const t = e.currentTarget.currentTime;
               setCurrentTime(t);
               if (
                 cropConfig.enabled &&
-                !isExporting &&
                 !e.currentTarget.paused &&
                 cropConfig.endTime > cropConfig.startTime &&
                 t >= cropConfig.endTime
@@ -813,6 +822,9 @@ export function App() {
             hasBgVideo={Boolean(styleConfig.customBgVideoUrl)}
             bgVideoDuration={bgVideoDuration}
             bgVideoCrop={bgVideoCrop}
+            exportFps={styleConfig.exportFps}
+            resolvedFps={resolvedFpsInfo.fps}
+            exportResolution={styleConfig.exportResolution}
             onTogglePlay={handleTogglePlay}
             onRestart={handleRestart}
             onSeek={handleSeek}
@@ -831,6 +843,12 @@ export function App() {
             onChangeBgVideoCrop={handleChangeBgVideoCrop}
             onUploadBgVideo={handleUploadBgVideoFromCrop}
             onResetBgVideoCrop={handleResetBgVideoCrop}
+            onChangeExportFps={(fps) =>
+              setStyleConfig((prev) => ({ ...prev, exportFps: fps }))
+            }
+            onChangeExportResolution={(res) =>
+              setStyleConfig((prev) => ({ ...prev, exportResolution: res }))
+            }
           />
         </>
       )}

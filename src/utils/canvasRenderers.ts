@@ -6,6 +6,38 @@ import type {
   VideoStyleConfig,
 } from '../types';
 
+export interface CanvasRenderCache {
+  bgCanvas: HTMLCanvasElement | null;
+  bgKey: string;
+  scanlineCanvas: HTMLCanvasElement | null;
+  scanlineKey: string;
+  robloxStageCanvas: HTMLCanvasElement | null;
+  robloxStageKey: string;
+  vinylDiscCanvas: HTMLCanvasElement | null;
+  vinylDiscKey: string;
+  headerCanvas: HTMLCanvasElement | null;
+  headerKey: string;
+  wrapTextCache: Map<string, string[]>;
+  lastActiveIdx: number;
+}
+
+export function createCanvasRenderCache(): CanvasRenderCache {
+  return {
+    bgCanvas: null,
+    bgKey: '',
+    scanlineCanvas: null,
+    scanlineKey: '',
+    robloxStageCanvas: null,
+    robloxStageKey: '',
+    vinylDiscCanvas: null,
+    vinylDiscKey: '',
+    headerCanvas: null,
+    headerKey: '',
+    wrapTextCache: new Map(),
+    lastActiveIdx: -1,
+  };
+}
+
 export interface RenderFrameParams {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -21,14 +53,24 @@ export interface RenderFrameParams {
   bgVideoCacheCanvas?: HTMLCanvasElement | null;
   hasCachedBgVideoFrame?: boolean;
   onBgVideoFrameDrawn?: () => void;
+  captureBgVideoSnapshot?: boolean;
+  renderScale?: number;
+  renderCache?: CanvasRenderCache | null;
   cropRange?: { startTime: number; endTime: number } | null;
 }
 
 export function wrapText(
   ctx: CanvasRenderingContext2D,
   text: string,
-  maxWidth: number
+  maxWidth: number,
+  cache?: Map<string, string[]>
 ): string[] {
+  const cacheKey = cache ? `${ctx.font}|${Math.round(maxWidth)}|${text}` : '';
+  if (cache) {
+    const cached = cache.get(cacheKey);
+    if (cached) return cached;
+  }
+
   const words = text.trim().split(/\s+/);
   if (words.length === 0 || (words.length === 1 && words[0] === '')) {
     return [];
@@ -69,6 +111,13 @@ export function wrapText(
     lines.push(currentLine);
   }
 
+  if (cache) {
+    if (cache.size >= 250) {
+      cache.clear();
+    }
+    cache.set(cacheKey, lines);
+  }
+
   return lines;
 }
 
@@ -102,7 +151,9 @@ export function drawCoverVideo(
   targetH: number,
   bgCrop?: BgVideoCropConfig | null,
   bgVideoCacheCanvas?: HTMLCanvasElement | null,
-  onBgVideoFrameDrawn?: () => void
+  onBgVideoFrameDrawn?: () => void,
+  shouldSnapshot = false,
+  renderScale = 1
 ) {
   if (
     video.seeking ||
@@ -130,13 +181,16 @@ export function drawCoverVideo(
   ctx.drawImage(video, drawX, drawY, drawW, drawH);
   ctx.restore();
 
-  if (bgVideoCacheCanvas && targetW > 0 && targetH > 0) {
-    if (bgVideoCacheCanvas.width !== targetW || bgVideoCacheCanvas.height !== targetH) {
-      bgVideoCacheCanvas.width = targetW;
-      bgVideoCacheCanvas.height = targetH;
+  if (shouldSnapshot && bgVideoCacheCanvas && targetW > 0 && targetH > 0) {
+    const pw = Math.max(1, Math.round(targetW * renderScale));
+    const ph = Math.max(1, Math.round(targetH * renderScale));
+    if (bgVideoCacheCanvas.width !== pw || bgVideoCacheCanvas.height !== ph) {
+      bgVideoCacheCanvas.width = pw;
+      bgVideoCacheCanvas.height = ph;
     }
     const cacheCtx = bgVideoCacheCanvas.getContext('2d');
     if (cacheCtx) {
+      cacheCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
       cacheCtx.clearRect(0, 0, targetW, targetH);
       cacheCtx.drawImage(video, drawX - targetX, drawY - targetY, drawW, drawH);
       onBgVideoFrameDrawn?.();
@@ -171,66 +225,26 @@ function getHexLuminance(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-function drawBackgroundLayer(
+function paintStaticBackground(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   cfg: VideoStyleConfig,
   coverImg: HTMLImageElement | null,
   customBgImg: HTMLImageElement | null,
-  bgVideo: HTMLVideoElement | null | undefined,
-  brightness = 0.45,
-  videoScrim = 'rgba(0, 0, 0, 0.35)',
-  bgVideoCrop: BgVideoCropConfig | null | undefined = null,
-  bgVideoCacheCanvas: HTMLCanvasElement | null | undefined = null,
-  hasCachedBgVideoFrame = false,
-  onBgVideoFrameDrawn?: () => void
+  brightness: number,
+  renderScale: number
 ) {
-  ctx.save();
-  if (cfg.backgroundType === 'custom-video') {
-    if (
-      bgVideo &&
-      drawCoverVideo(
-        ctx,
-        bgVideo,
-        0,
-        0,
-        w,
-        h,
-        bgVideoCrop,
-        bgVideoCacheCanvas,
-        onBgVideoFrameDrawn
-      )
-    ) {
-      ctx.fillStyle = videoScrim;
-      ctx.fillRect(0, 0, w, h);
-    } else if (
-      bgVideoCacheCanvas &&
-      hasCachedBgVideoFrame &&
-      bgVideoCacheCanvas.width > 0 &&
-      bgVideoCacheCanvas.height > 0
-    ) {
-      // Hold last decoded video frame while seeking / looping so template BG never flashes
-      ctx.drawImage(bgVideoCacheCanvas, 0, 0, w, h);
-      ctx.fillStyle = videoScrim;
-      ctx.fillRect(0, 0, w, h);
-    } else if (cfg.customBgVideoUrl) {
-      ctx.fillStyle = '#09090b';
-      ctx.fillRect(0, 0, w, h);
-    } else if (coverImg) {
-      ctx.save();
-      ctx.filter = `blur(30px) brightness(${brightness})`;
-      drawCoverImage(ctx, coverImg, -80, -80, w + 160, h + 160);
-      ctx.restore();
-    } else {
-      ctx.fillStyle = '#09090b';
-      ctx.fillRect(0, 0, w, h);
-    }
-  } else if (cfg.backgroundType === 'solid') {
+  if (cfg.backgroundType === 'solid') {
     ctx.fillStyle = cfg.backgroundColor || '#0f172a';
     ctx.fillRect(0, 0, w, h);
-  } else if (cfg.backgroundType === 'custom-image') {
+    return;
+  }
+
+  if (cfg.backgroundType === 'custom-image') {
     if (customBgImg && customBgImg.complete && customBgImg.naturalWidth > 0) {
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, w, h);
       drawCoverImage(ctx, customBgImg, 0, 0, w, h);
       ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
       ctx.fillRect(0, 0, w, h);
@@ -244,45 +258,186 @@ function drawBackgroundLayer(
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
     }
-  } else if (coverImg) {
-    ctx.save();
-    ctx.filter = `blur(30px) brightness(${brightness})`;
-    drawCoverImage(ctx, coverImg, -80, -80, w + 160, h + 160);
-    ctx.restore();
+    return;
+  }
 
-    const vignette = ctx.createRadialGradient(
-      w / 2,
-      h / 2,
-      Math.min(w, h) * 0.15,
-      w / 2,
-      h / 2,
-      Math.max(w, h) * 0.75
-    );
-    vignette.addColorStop(0, 'rgba(0, 0, 0, 0.08)');
-    vignette.addColorStop(1, 'rgba(0, 0, 0, 0.5)');
-    ctx.fillStyle = vignette;
+  if (coverImg && coverImg.complete && (coverImg.naturalWidth || coverImg.width) > 0) {
+    ctx.fillStyle = '#09090b';
     ctx.fillRect(0, 0, w, h);
+
+    // Downscale 4x before blurring so Gaussian blur costs ~16x fewer pixels
+    if (typeof document !== 'undefined') {
+      const pw = Math.max(1, Math.round(w * renderScale));
+      const ph = Math.max(1, Math.round(h * renderScale));
+      const blurW = Math.max(120, Math.round(pw * 0.25));
+      const blurH = Math.max(120, Math.round(ph * 0.25));
+      const tmp = document.createElement('canvas');
+      tmp.width = blurW;
+      tmp.height = blurH;
+      const tmpCtx = tmp.getContext('2d');
+      if (tmpCtx) {
+        tmpCtx.fillStyle = '#09090b';
+        tmpCtx.fillRect(0, 0, blurW, blurH);
+        tmpCtx.filter = `blur(8px) brightness(${brightness})`;
+        drawCoverImage(tmpCtx, coverImg, -20, -20, blurW + 40, blurH + 40);
+        tmpCtx.filter = 'none';
+        ctx.drawImage(tmp, 0, 0, w, h);
+      } else {
+        ctx.save();
+        ctx.filter = `blur(30px) brightness(${brightness})`;
+        drawCoverImage(ctx, coverImg, -80, -80, w + 160, h + 160);
+        ctx.restore();
+      }
+    } else {
+      ctx.save();
+      ctx.filter = `blur(30px) brightness(${brightness})`;
+      drawCoverImage(ctx, coverImg, -80, -80, w + 160, h + 160);
+      ctx.restore();
+    }
+
+    if (cfg.backgroundType !== 'custom-video') {
+      const vignette = ctx.createRadialGradient(
+        w / 2,
+        h / 2,
+        Math.min(w, h) * 0.15,
+        w / 2,
+        h / 2,
+        Math.max(w, h) * 0.75
+      );
+      vignette.addColorStop(0, 'rgba(0, 0, 0, 0.08)');
+      vignette.addColorStop(1, 'rgba(0, 0, 0, 0.5)');
+      ctx.fillStyle = vignette;
+      ctx.fillRect(0, 0, w, h);
+    }
+    return;
+  }
+
+  if (cfg.backgroundType === 'custom-video') {
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(0, 0, w, h);
+    return;
+  }
+
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, cfg.backgroundColor || '#0f172a');
+  grad.addColorStop(1, '#09090b');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+}
+
+function drawBackgroundLayer(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  cfg: VideoStyleConfig,
+  coverImg: HTMLImageElement | null,
+  customBgImg: HTMLImageElement | null,
+  bgVideo: HTMLVideoElement | null | undefined,
+  brightness = 0.45,
+  videoScrim = 'rgba(0, 0, 0, 0.35)',
+  bgVideoCrop: BgVideoCropConfig | null | undefined = null,
+  bgVideoCacheCanvas: HTMLCanvasElement | null | undefined = null,
+  hasCachedBgVideoFrame = false,
+  onBgVideoFrameDrawn?: () => void,
+  captureBgVideoSnapshot = false,
+  renderScale = 1,
+  renderCache?: CanvasRenderCache | null
+) {
+  ctx.save();
+  if (cfg.backgroundType === 'custom-video') {
+    const shouldSnap = captureBgVideoSnapshot || !hasCachedBgVideoFrame;
+    if (
+      bgVideo &&
+      drawCoverVideo(
+        ctx,
+        bgVideo,
+        0,
+        0,
+        w,
+        h,
+        bgVideoCrop,
+        bgVideoCacheCanvas,
+        onBgVideoFrameDrawn,
+        shouldSnap,
+        renderScale
+      )
+    ) {
+      ctx.fillStyle = videoScrim;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+      return;
+    }
+
+    if (
+      bgVideoCacheCanvas &&
+      hasCachedBgVideoFrame &&
+      bgVideoCacheCanvas.width > 0 &&
+      bgVideoCacheCanvas.height > 0
+    ) {
+      // Hold last decoded video frame while seeking / looping so template BG never flashes
+      ctx.drawImage(bgVideoCacheCanvas, 0, 0, w, h);
+      ctx.fillStyle = videoScrim;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+      return;
+    }
+
+    if (cfg.customBgVideoUrl) {
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+      return;
+    }
+  }
+
+  if (renderCache && typeof document !== 'undefined') {
+    const pw = Math.max(1, Math.round(w * renderScale));
+    const ph = Math.max(1, Math.round(h * renderScale));
+    const bgKey = `${pw}x${ph}|${cfg.backgroundType}|${cfg.backgroundColor}|${brightness}|${
+      coverImg?.src ?? ''
+    }|${coverImg?.complete ?? false}|${coverImg?.naturalWidth ?? 0}|${customBgImg?.src ?? ''}|${
+      customBgImg?.complete ?? false
+    }|${customBgImg?.naturalWidth ?? 0}`;
+
+    if (!renderCache.bgCanvas) {
+      renderCache.bgCanvas = document.createElement('canvas');
+    }
+    if (renderCache.bgKey !== bgKey) {
+      renderCache.bgCanvas.width = pw;
+      renderCache.bgCanvas.height = ph;
+      const cacheCtx = renderCache.bgCanvas.getContext('2d');
+      if (cacheCtx) {
+        cacheCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+        paintStaticBackground(
+          cacheCtx,
+          w,
+          h,
+          cfg,
+          coverImg,
+          customBgImg,
+          brightness,
+          renderScale
+        );
+        renderCache.bgKey = bgKey;
+      }
+    }
+    ctx.drawImage(renderCache.bgCanvas, 0, 0, w, h);
   } else {
-    const grad = ctx.createLinearGradient(0, 0, w, h);
-    grad.addColorStop(0, cfg.backgroundColor || '#0f172a');
-    grad.addColorStop(1, '#09090b');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+    paintStaticBackground(ctx, w, h, cfg, coverImg, customBgImg, brightness, renderScale);
   }
   ctx.restore();
 }
 
-function drawTrackHeader(
+function paintTrackHeaderContent(
   ctx: CanvasRenderingContext2D,
   w: number,
   isPortrait: boolean,
   cfg: VideoStyleConfig,
   track: TrackMetadata,
   coverImg: HTMLImageElement | null,
-  pillBackground = false
+  pillBackground: boolean,
+  wrapCache?: Map<string, string[]>
 ) {
-  if (!cfg.showTrackHeader) return;
-
   const padX = isPortrait ? 64 : 84;
   const headerY = isPortrait ? 96 : 64;
   const thumbSize = isPortrait ? 82 : 72;
@@ -319,7 +474,12 @@ function drawTrackHeader(
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#ffffff';
   ctx.font = `700 ${isPortrait ? 30 : 26}px "${cfg.fontFamily}", sans-serif`;
-  const titleLines = wrapText(ctx, track.title || 'Untitled', Math.max(180, maxMetaWidth));
+  const titleLines = wrapText(
+    ctx,
+    track.title || 'Untitled',
+    Math.max(180, maxMetaWidth),
+    wrapCache
+  );
   ctx.fillText(titleLines[0] ?? '', metaTextX, headerY + 6);
 
   ctx.globalAlpha = 0.75;
@@ -327,10 +487,66 @@ function drawTrackHeader(
   const artistLines = wrapText(
     ctx,
     track.artist || 'Unknown Artist',
-    Math.max(180, maxMetaWidth)
+    Math.max(180, maxMetaWidth),
+    wrapCache
   );
   ctx.fillText(artistLines[0] ?? '', metaTextX, headerY + 44);
   ctx.restore();
+}
+
+function drawTrackHeader(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  isPortrait: boolean,
+  cfg: VideoStyleConfig,
+  track: TrackMetadata,
+  coverImg: HTMLImageElement | null,
+  pillBackground = false,
+  renderScale = 1,
+  renderCache?: CanvasRenderCache | null
+) {
+  if (!cfg.showTrackHeader) return;
+
+  if (renderCache && typeof document !== 'undefined') {
+    const headerY = isPortrait ? 96 : 64;
+    const thumbSize = isPortrait ? 82 : 72;
+    const headerH = headerY + thumbSize + 40;
+    const pw = Math.max(1, Math.round(w * renderScale));
+    const ph = Math.max(1, Math.round(headerH * renderScale));
+    const headerKey = `${renderScale}|${w}|${isPortrait}|${cfg.fontFamily}|${track.title}|${
+      track.artist
+    }|${coverImg?.src ?? ''}|${coverImg?.complete ?? false}|${
+      coverImg?.naturalWidth ?? 0
+    }|${pillBackground}`;
+
+    if (!renderCache.headerCanvas) {
+      renderCache.headerCanvas = document.createElement('canvas');
+    }
+    if (renderCache.headerKey !== headerKey) {
+      renderCache.headerCanvas.width = pw;
+      renderCache.headerCanvas.height = ph;
+      const cacheCtx = renderCache.headerCanvas.getContext('2d');
+      if (cacheCtx) {
+        cacheCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+        cacheCtx.clearRect(0, 0, w, headerH);
+        paintTrackHeaderContent(
+          cacheCtx,
+          w,
+          isPortrait,
+          cfg,
+          track,
+          coverImg,
+          pillBackground,
+          renderCache.wrapTextCache
+        );
+        renderCache.headerKey = headerKey;
+      }
+    }
+    ctx.drawImage(renderCache.headerCanvas, 0, 0, w, headerH);
+    return;
+  }
+
+  paintTrackHeaderContent(ctx, w, isPortrait, cfg, track, coverImg, pillBackground);
 }
 
 function drawBottomProgressBar(
@@ -441,6 +657,7 @@ function drawActiveLyricBlock(params: {
   highlightColor: string;
   strokeOutline?: boolean;
   chromaticAberration?: boolean;
+  wrapCache?: Map<string, string[]>;
 }): number {
   const {
     ctx,
@@ -457,6 +674,7 @@ function drawActiveLyricBlock(params: {
     highlightColor,
     strokeOutline = false,
     chromaticAberration = false,
+    wrapCache,
   } = params;
 
   const anim = computeKineticAnim(
@@ -469,7 +687,7 @@ function drawActiveLyricBlock(params: {
 
   ctx.save();
   ctx.font = `800 ${fontSize}px "${fontFamily}", sans-serif`;
-  const wrappedLines = wrapText(ctx, anim.displayText, maxWidth);
+  const wrappedLines = wrapText(ctx, anim.displayText, maxWidth, wrapCache);
   const totalHeight = Math.max(lineHeight, wrappedLines.length * lineHeight);
 
   ctx.translate(centerX, centerY + anim.offsetY);
@@ -505,8 +723,8 @@ function drawActiveLyricBlock(params: {
           ctx.strokeText(wordPlusSpace, cursorX, y);
         }
 
-        ctx.shadowColor = isLit ? highlightColor : 'rgba(0, 0, 0, 0.65)';
-        ctx.shadowBlur = isLit ? 20 : 14;
+        ctx.shadowColor = isLit ? highlightColor : 'transparent';
+        ctx.shadowBlur = isLit ? 8 : 0;
         ctx.fillStyle = isLit ? highlightColor : textColor;
         ctx.globalAlpha = isLit ? anim.opacity : anim.opacity * 0.45;
         ctx.fillText(wordPlusSpace, cursorX, y);
@@ -537,8 +755,8 @@ function drawActiveLyricBlock(params: {
       }
 
       ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-      ctx.shadowBlur = 22;
-      ctx.shadowOffsetY = 4;
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 3;
       ctx.fillStyle = highlightColor || '#ffffff';
       ctx.fillText(lineStr, 0, y);
     });
@@ -559,6 +777,7 @@ function drawContextLines(params: {
   textColor: string;
   prevLine: LyricLine | null;
   nextLine: LyricLine | null;
+  wrapCache?: Map<string, string[]>;
 }) {
   const {
     ctx,
@@ -571,6 +790,7 @@ function drawContextLines(params: {
     textColor,
     prevLine,
     nextLine,
+    wrapCache,
   } = params;
 
   const subFontSize = Math.max(24, Math.round(fontSize * 0.6));
@@ -583,7 +803,7 @@ function drawContextLines(params: {
     ctx.textBaseline = 'bottom';
     ctx.fillStyle = textColor || '#ffffff';
     ctx.globalAlpha = 0.34;
-    const wrappedPrev = wrapText(ctx, prevLine.text, maxWidth).slice(-2);
+    const wrappedPrev = wrapText(ctx, prevLine.text, maxWidth, wrapCache).slice(-2);
     const prevBaseY = centerY - totalActiveHeight / 2 - 42;
     wrappedPrev.forEach((line, idx) => {
       const offset = (wrappedPrev.length - 1 - idx) * subLineHeight;
@@ -599,7 +819,7 @@ function drawContextLines(params: {
     ctx.textBaseline = 'top';
     ctx.fillStyle = textColor || '#ffffff';
     ctx.globalAlpha = 0.38;
-    const wrappedNext = wrapText(ctx, nextLine.text, maxWidth).slice(0, 2);
+    const wrappedNext = wrapText(ctx, nextLine.text, maxWidth, wrapCache).slice(0, 2);
     const nextBaseY = centerY + totalActiveHeight / 2 + 42;
     wrappedNext.forEach((line, idx) => {
       ctx.fillText(line, centerX, nextBaseY + idx * subLineHeight);
@@ -617,17 +837,18 @@ function drawIntroDisplay(
   lineHeight: number,
   cfg: VideoStyleConfig,
   track: TrackMetadata,
-  hasLyrics: boolean
+  hasLyrics: boolean,
+  wrapCache?: Map<string, string[]>
 ) {
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = cfg.textColor || '#ffffff';
   ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
-  ctx.shadowBlur = 20;
+  ctx.shadowBlur = 10;
 
   ctx.font = `800 ${Math.round(fontSize * 0.92)}px "${cfg.fontFamily}", sans-serif`;
-  const introLines = wrapText(ctx, track.title || 'Instrumental', maxWidth);
+  const introLines = wrapText(ctx, track.title || 'Instrumental', maxWidth, wrapCache);
   const introHeight = introLines.length * lineHeight;
   const baseY = centerY - introHeight / 2 + lineHeight / 2;
 
@@ -664,9 +885,13 @@ function renderClassicTemplate(p: RenderFrameParams, activeIdx: number) {
     bgVideoCacheCanvas,
     hasCachedBgVideoFrame,
     onBgVideoFrameDrawn,
+    captureBgVideoSnapshot = false,
+    renderScale = 1,
+    renderCache,
     cropRange,
   } = p;
   const isPortrait = cfg.aspectRatio === '9:16';
+  const wrapCache = renderCache?.wrapTextCache;
 
   drawBackgroundLayer(
     ctx,
@@ -681,9 +906,22 @@ function renderClassicTemplate(p: RenderFrameParams, activeIdx: number) {
     bgVideoCrop,
     bgVideoCacheCanvas,
     hasCachedBgVideoFrame,
-    onBgVideoFrameDrawn
+    onBgVideoFrameDrawn,
+    captureBgVideoSnapshot,
+    renderScale,
+    renderCache
   );
-  drawTrackHeader(ctx, w, isPortrait, cfg, track, coverImg, false);
+  drawTrackHeader(
+    ctx,
+    w,
+    isPortrait,
+    cfg,
+    track,
+    coverImg,
+    false,
+    renderScale,
+    renderCache
+  );
 
   const scaleFactor = isPortrait ? 1 : 0.92;
   const fontSize = Math.round(cfg.fontSize * scaleFactor);
@@ -706,6 +944,7 @@ function renderClassicTemplate(p: RenderFrameParams, activeIdx: number) {
       animStyle: cfg.animationStyle,
       textColor: cfg.textColor,
       highlightColor: cfg.highlightColor,
+      wrapCache,
     });
     drawContextLines({
       ctx,
@@ -718,6 +957,7 @@ function renderClassicTemplate(p: RenderFrameParams, activeIdx: number) {
       textColor: cfg.textColor,
       prevLine: activeIdx > 0 ? lyrics[activeIdx - 1] : null,
       nextLine: activeIdx < lyrics.length - 1 ? lyrics[activeIdx + 1] : null,
+      wrapCache,
     });
   } else {
     drawIntroDisplay(
@@ -729,7 +969,8 @@ function renderClassicTemplate(p: RenderFrameParams, activeIdx: number) {
       lineHeight,
       cfg,
       track,
-      lyrics.length > 0
+      lyrics.length > 0,
+      wrapCache
     );
   }
 
@@ -748,41 +989,13 @@ function renderClassicTemplate(p: RenderFrameParams, activeIdx: number) {
 /* ============================================================================
  * Template 2: Roblox Stage (Blocky Avatar + Obby Baseplate + Chat Bubble)
  * ========================================================================== */
-function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
-  const {
-    ctx,
-    width: w,
-    height: h,
-    currentTime,
-    lyrics,
-    track,
-    styleConfig: cfg,
-    coverImg,
-    customBgImg,
-    bgVideo,
-    bgVideoCrop,
-    bgVideoCacheCanvas,
-    hasCachedBgVideoFrame,
-    onBgVideoFrameDrawn,
-    cropRange,
-  } = p;
-  const isPortrait = cfg.aspectRatio === '9:16';
-
-  drawBackgroundLayer(
-    ctx,
-    w,
-    h,
-    cfg,
-    coverImg,
-    customBgImg,
-    bgVideo,
-    0.55,
-    'rgba(0, 0, 0, 0.35)',
-    bgVideoCrop,
-    bgVideoCacheCanvas,
-    hasCachedBgVideoFrame,
-    onBgVideoFrameDrawn
-  );
+function paintRobloxStaticStage(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  isPortrait: boolean,
+  floorTopY: number
+) {
   ctx.save();
   const skyOverlay = ctx.createLinearGradient(0, 0, 0, h * 0.78);
   skyOverlay.addColorStop(0, 'rgba(14, 165, 233, 0.28)');
@@ -790,36 +1003,7 @@ function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
   skyOverlay.addColorStop(1, 'rgba(15, 23, 42, 0.55)');
   ctx.fillStyle = skyOverlay;
   ctx.fillRect(0, 0, w, h);
-  ctx.restore();
 
-  const cubeConfigs = [
-    { xFrac: 0.14, yFrac: 0.24, size: 54, color: '#38bdf8', speed: 1.1, phase: 0 },
-    { xFrac: 0.85, yFrac: 0.22, size: 46, color: '#f472b6', speed: 0.9, phase: 1.7 },
-    { xFrac: 0.18, yFrac: 0.62, size: 38, color: '#facc15', speed: 1.3, phase: 2.5 },
-    { xFrac: 0.86, yFrac: 0.58, size: 52, color: '#34d399', speed: 1.0, phase: 4.1 },
-  ];
-
-  cubeConfigs.forEach((c) => {
-    const cx = w * c.xFrac;
-    const cy = h * c.yFrac + Math.sin(currentTime * c.speed + c.phase) * 20;
-    const rot = currentTime * 0.65 * c.speed + c.phase;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(rot);
-    ctx.fillStyle = c.color;
-    ctx.globalAlpha = 0.26;
-    ctx.beginPath();
-    ctx.roundRect(-c.size / 2, -c.size / 2, c.size, c.size, 8);
-    ctx.fill();
-    ctx.globalAlpha = 0.7;
-    ctx.strokeStyle = c.color;
-    ctx.lineWidth = 3;
-    ctx.strokeRect(-c.size / 2, -c.size / 2, c.size, c.size);
-    ctx.restore();
-  });
-
-  const floorTopY = isPortrait ? h * 0.72 : h * 0.74;
-  ctx.save();
   const floorGrad = ctx.createLinearGradient(0, floorTopY, 0, h);
   floorGrad.addColorStop(0, '#334155');
   floorGrad.addColorStop(1, '#1e293b');
@@ -852,6 +1036,7 @@ function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
     ctx.stroke();
   }
 
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.13)';
   for (let r = 0; r < rows; r++) {
     const t = (r + 0.5) / rows;
     const y = floorTopY + (h - floorTopY) * Math.pow(t, 1.3);
@@ -859,13 +1044,107 @@ function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
     for (let c = 0; c < cols; c++) {
       const topX = ((c + 0.5) / cols) * w;
       const x = w / 2 + (topX - w / 2) * (1 + t * 0.45);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.13)';
       ctx.beginPath();
       ctx.ellipse(x, y, studR * 1.4, studR * 0.7, 0, 0, Math.PI * 2);
       ctx.fill();
     }
   }
   ctx.restore();
+}
+
+function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
+  const {
+    ctx,
+    width: w,
+    height: h,
+    currentTime,
+    lyrics,
+    track,
+    styleConfig: cfg,
+    coverImg,
+    customBgImg,
+    bgVideo,
+    bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn,
+    captureBgVideoSnapshot = false,
+    renderScale = 1,
+    renderCache,
+    cropRange,
+  } = p;
+  const isPortrait = cfg.aspectRatio === '9:16';
+  const wrapCache = renderCache?.wrapTextCache;
+
+  drawBackgroundLayer(
+    ctx,
+    w,
+    h,
+    cfg,
+    coverImg,
+    customBgImg,
+    bgVideo,
+    0.55,
+    'rgba(0, 0, 0, 0.35)',
+    bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn,
+    captureBgVideoSnapshot,
+    renderScale,
+    renderCache
+  );
+
+  const floorTopY = isPortrait ? h * 0.72 : h * 0.74;
+
+  if (renderCache && typeof document !== 'undefined') {
+    const pw = Math.max(1, Math.round(w * renderScale));
+    const ph = Math.max(1, Math.round(h * renderScale));
+    const stageKey = `${renderScale}|${w}x${h}|${isPortrait}`;
+    if (!renderCache.robloxStageCanvas) {
+      renderCache.robloxStageCanvas = document.createElement('canvas');
+    }
+    if (renderCache.robloxStageKey !== stageKey) {
+      renderCache.robloxStageCanvas.width = pw;
+      renderCache.robloxStageCanvas.height = ph;
+      const stageCtx = renderCache.robloxStageCanvas.getContext('2d');
+      if (stageCtx) {
+        stageCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+        stageCtx.clearRect(0, 0, w, h);
+        paintRobloxStaticStage(stageCtx, w, h, isPortrait, floorTopY);
+        renderCache.robloxStageKey = stageKey;
+      }
+    }
+    ctx.drawImage(renderCache.robloxStageCanvas, 0, 0, w, h);
+  } else {
+    paintRobloxStaticStage(ctx, w, h, isPortrait, floorTopY);
+  }
+
+  const cubeConfigs = [
+    { xFrac: 0.14, yFrac: 0.24, size: 54, color: '#38bdf8', speed: 1.1, phase: 0 },
+    { xFrac: 0.85, yFrac: 0.22, size: 46, color: '#f472b6', speed: 0.9, phase: 1.7 },
+    { xFrac: 0.18, yFrac: 0.62, size: 38, color: '#facc15', speed: 1.3, phase: 2.5 },
+    { xFrac: 0.86, yFrac: 0.58, size: 52, color: '#34d399', speed: 1.0, phase: 4.1 },
+  ];
+
+  cubeConfigs.forEach((c) => {
+    const cx = w * c.xFrac;
+    const cy = h * c.yFrac + Math.sin(currentTime * c.speed + c.phase) * 20;
+    const rot = currentTime * 0.65 * c.speed + c.phase;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    ctx.fillStyle = c.color;
+    ctx.globalAlpha = 0.26;
+    ctx.beginPath();
+    ctx.roundRect(-c.size / 2, -c.size / 2, c.size, c.size, 8);
+    ctx.fill();
+    ctx.globalAlpha = 0.7;
+    ctx.strokeStyle = c.color;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(-c.size / 2, -c.size / 2, c.size, c.size);
+    ctx.restore();
+  });
 
   const activeLine = activeIdx !== -1 ? lyrics[activeIdx] : null;
   const lineElapsed = activeLine ? Math.max(0, currentTime - activeLine.startTime) : 1;
@@ -1023,7 +1302,7 @@ function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
   ctx.font = `700 ${fontSize}px "${cfg.fontFamily}", sans-serif`;
   const innerPadX = 48;
   const innerPadY = 34;
-  const wrapped = wrapText(ctx, anim.displayText, bubbleMaxWidth - innerPadX * 2);
+  const wrapped = wrapText(ctx, anim.displayText, bubbleMaxWidth - innerPadX * 2, wrapCache);
   const longestLineW = wrapped.reduce(
     (max, line) => Math.max(max, ctx.measureText(line).width),
     180
@@ -1038,9 +1317,9 @@ function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
   ctx.scale(anim.scale, anim.scale);
   ctx.globalAlpha = anim.opacity;
 
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
-  ctx.shadowBlur = 28;
-  ctx.shadowOffsetY = 10;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 6;
 
   ctx.fillStyle = 'rgba(255, 255, 255, 0.97)';
   ctx.beginPath();
@@ -1074,12 +1353,22 @@ function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
-    const nextLine = wrapText(ctx, `Selanjutnya: ${nextText}`, w * 0.82)[0] ?? '';
+    const nextLine = wrapText(ctx, `Selanjutnya: ${nextText}`, w * 0.82, wrapCache)[0] ?? '';
     ctx.fillText(nextLine, w / 2, h - 86);
     ctx.restore();
   }
 
-  drawTrackHeader(ctx, w, isPortrait, cfg, track, coverImg, true);
+  drawTrackHeader(
+    ctx,
+    w,
+    isPortrait,
+    cfg,
+    track,
+    coverImg,
+    true,
+    renderScale,
+    renderCache
+  );
   drawBottomProgressBar(
     ctx,
     w,
@@ -1095,63 +1384,14 @@ function renderRobloxTemplate(p: RenderFrameParams, activeIdx: number) {
 /* ============================================================================
  * Template 3: Vinyl Aesthetic (Spinning Record + Cover Art)
  * ========================================================================== */
-function renderVinylTemplate(p: RenderFrameParams, activeIdx: number) {
-  const {
-    ctx,
-    width: w,
-    height: h,
-    currentTime,
-    lyrics,
-    track,
-    styleConfig: cfg,
-    coverImg,
-    customBgImg,
-    bgVideo,
-    bgVideoCrop,
-    bgVideoCacheCanvas,
-    hasCachedBgVideoFrame,
-    onBgVideoFrameDrawn,
-    cropRange,
-  } = p;
-  const isPortrait = cfg.aspectRatio === '9:16';
-
-  drawBackgroundLayer(
-    ctx,
-    w,
-    h,
-    cfg,
-    coverImg,
-    customBgImg,
-    bgVideo,
-    0.36,
-    'rgba(0, 0, 0, 0.35)',
-    bgVideoCrop,
-    bgVideoCacheCanvas,
-    hasCachedBgVideoFrame,
-    onBgVideoFrameDrawn
-  );
-
+function paintVinylDisc(
+  ctx: CanvasRenderingContext2D,
+  vinylR: number,
+  coverImg: HTMLImageElement | null
+) {
   ctx.save();
-  for (let i = 0; i < 14; i++) {
-    const mx = (i * 197 + currentTime * 18) % w;
-    const my = (i * 313 + Math.sin(currentTime + i) * 35) % h;
-    ctx.fillStyle = 'rgba(253, 230, 138, 0.16)';
-    ctx.beginPath();
-    ctx.arc(mx, my, 2 + (i % 3), 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-
-  const vinylX = isPortrait ? w / 2 : w * 0.27;
-  const vinylY = isPortrait ? h * 0.34 : h * 0.52;
-  const vinylR = isPortrait ? 270 : 245;
-
-  ctx.save();
-  ctx.translate(vinylX, vinylY);
-  ctx.rotate(currentTime * 1.35);
-
   ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-  ctx.shadowBlur = 40;
+  ctx.shadowBlur = 32;
   ctx.fillStyle = '#09090b';
   ctx.beginPath();
   ctx.arc(0, 0, vinylR, 0, Math.PI * 2);
@@ -1196,8 +1436,116 @@ function renderVinylTemplate(p: RenderFrameParams, activeIdx: number) {
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.restore();
+}
 
-  drawTrackHeader(ctx, w, isPortrait, cfg, track, coverImg, false);
+function renderVinylTemplate(p: RenderFrameParams, activeIdx: number) {
+  const {
+    ctx,
+    width: w,
+    height: h,
+    currentTime,
+    lyrics,
+    track,
+    styleConfig: cfg,
+    coverImg,
+    customBgImg,
+    bgVideo,
+    bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn,
+    captureBgVideoSnapshot = false,
+    renderScale = 1,
+    renderCache,
+    cropRange,
+  } = p;
+  const isPortrait = cfg.aspectRatio === '9:16';
+  const wrapCache = renderCache?.wrapTextCache;
+
+  drawBackgroundLayer(
+    ctx,
+    w,
+    h,
+    cfg,
+    coverImg,
+    customBgImg,
+    bgVideo,
+    0.36,
+    'rgba(0, 0, 0, 0.35)',
+    bgVideoCrop,
+    bgVideoCacheCanvas,
+    hasCachedBgVideoFrame,
+    onBgVideoFrameDrawn,
+    captureBgVideoSnapshot,
+    renderScale,
+    renderCache
+  );
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(253, 230, 138, 0.16)';
+  for (let i = 0; i < 14; i++) {
+    const mx = (i * 197 + currentTime * 18) % w;
+    const my = (i * 313 + Math.sin(currentTime + i) * 35) % h;
+    ctx.beginPath();
+    ctx.arc(mx, my, 2 + (i % 3), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  const vinylX = isPortrait ? w / 2 : w * 0.27;
+  const vinylY = isPortrait ? h * 0.34 : h * 0.52;
+  const vinylR = isPortrait ? 270 : 245;
+
+  ctx.save();
+  ctx.translate(vinylX, vinylY);
+  ctx.rotate(currentTime * 1.35);
+
+  if (renderCache && typeof document !== 'undefined') {
+    const pad = 48;
+    const boxLogical = (vinylR + pad) * 2;
+    const boxPhysical = Math.max(1, Math.round(boxLogical * renderScale));
+    const vinylKey = `${renderScale}|${vinylR}|${coverImg?.src ?? ''}|${
+      coverImg?.complete ?? false
+    }|${coverImg?.naturalWidth ?? 0}`;
+
+    if (!renderCache.vinylDiscCanvas) {
+      renderCache.vinylDiscCanvas = document.createElement('canvas');
+    }
+    if (renderCache.vinylDiscKey !== vinylKey) {
+      renderCache.vinylDiscCanvas.width = boxPhysical;
+      renderCache.vinylDiscCanvas.height = boxPhysical;
+      const discCtx = renderCache.vinylDiscCanvas.getContext('2d');
+      if (discCtx) {
+        discCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+        discCtx.clearRect(0, 0, boxLogical, boxLogical);
+        discCtx.translate(vinylR + pad, vinylR + pad);
+        paintVinylDisc(discCtx, vinylR, coverImg);
+        renderCache.vinylDiscKey = vinylKey;
+      }
+    }
+    ctx.drawImage(
+      renderCache.vinylDiscCanvas,
+      -(vinylR + pad),
+      -(vinylR + pad),
+      boxLogical,
+      boxLogical
+    );
+  } else {
+    paintVinylDisc(ctx, vinylR, coverImg);
+  }
+  ctx.restore();
+
+  drawTrackHeader(
+    ctx,
+    w,
+    isPortrait,
+    cfg,
+    track,
+    coverImg,
+    false,
+    renderScale,
+    renderCache
+  );
 
   const lyricCenterX = isPortrait ? w / 2 : w * 0.67;
   const lyricCenterY = isPortrait ? h * 0.69 : h * 0.52;
@@ -1220,6 +1568,7 @@ function renderVinylTemplate(p: RenderFrameParams, activeIdx: number) {
       animStyle: cfg.animationStyle,
       textColor: cfg.textColor,
       highlightColor: cfg.highlightColor,
+      wrapCache,
     });
     drawContextLines({
       ctx,
@@ -1232,6 +1581,7 @@ function renderVinylTemplate(p: RenderFrameParams, activeIdx: number) {
       textColor: cfg.textColor,
       prevLine: activeIdx > 0 ? lyrics[activeIdx - 1] : null,
       nextLine: activeIdx < lyrics.length - 1 ? lyrics[activeIdx + 1] : null,
+      wrapCache,
     });
   } else {
     drawIntroDisplay(
@@ -1243,7 +1593,8 @@ function renderVinylTemplate(p: RenderFrameParams, activeIdx: number) {
       lineHeight,
       cfg,
       track,
-      lyrics.length > 0
+      lyrics.length > 0,
+      wrapCache
     );
   }
 
@@ -1278,9 +1629,13 @@ function renderRetroVhsTemplate(p: RenderFrameParams, activeIdx: number) {
     bgVideoCacheCanvas,
     hasCachedBgVideoFrame,
     onBgVideoFrameDrawn,
+    captureBgVideoSnapshot = false,
+    renderScale = 1,
+    renderCache,
     cropRange,
   } = p;
   const isPortrait = cfg.aspectRatio === '9:16';
+  const wrapCache = renderCache?.wrapTextCache;
 
   drawBackgroundLayer(
     ctx,
@@ -1295,14 +1650,41 @@ function renderRetroVhsTemplate(p: RenderFrameParams, activeIdx: number) {
     bgVideoCrop,
     bgVideoCacheCanvas,
     hasCachedBgVideoFrame,
-    onBgVideoFrameDrawn
+    onBgVideoFrameDrawn,
+    captureBgVideoSnapshot,
+    renderScale,
+    renderCache
   );
 
-  // Subtle CRT Scanlines
+  // Subtle CRT Scanlines (cached offscreen)
   ctx.save();
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
-  for (let y = 0; y < h; y += 6) {
-    ctx.fillRect(0, y, w, 2);
+  if (renderCache && typeof document !== 'undefined') {
+    const pw = Math.max(1, Math.round(w * renderScale));
+    const ph = Math.max(1, Math.round(h * renderScale));
+    const scanKey = `${renderScale}|${w}x${h}`;
+    if (!renderCache.scanlineCanvas) {
+      renderCache.scanlineCanvas = document.createElement('canvas');
+    }
+    if (renderCache.scanlineKey !== scanKey) {
+      renderCache.scanlineCanvas.width = pw;
+      renderCache.scanlineCanvas.height = ph;
+      const scanCtx = renderCache.scanlineCanvas.getContext('2d');
+      if (scanCtx) {
+        scanCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+        scanCtx.clearRect(0, 0, w, h);
+        scanCtx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+        for (let y = 0; y < h; y += 6) {
+          scanCtx.fillRect(0, y, w, 2);
+        }
+        renderCache.scanlineKey = scanKey;
+      }
+    }
+    ctx.drawImage(renderCache.scanlineCanvas, 0, 0, w, h);
+  } else {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    for (let y = 0; y < h; y += 6) {
+      ctx.fillRect(0, y, w, 2);
+    }
   }
 
   // Rolling VHS tape tracking shimmer band
@@ -1352,7 +1734,7 @@ function renderRetroVhsTemplate(p: RenderFrameParams, activeIdx: number) {
     ctx.textAlign = 'right';
     ctx.fillStyle = 'rgba(253, 224, 71, 0.85)';
     const tag = track.artist ? `${track.artist} - ${track.title}` : track.title;
-    const shortTag = wrapText(ctx, tag, w * 0.5)[0] ?? '';
+    const shortTag = wrapText(ctx, tag, w * 0.5, wrapCache)[0] ?? '';
     ctx.fillText(shortTag, w - hudPad, h - hudPad - 22);
   }
   ctx.restore();
@@ -1378,6 +1760,7 @@ function renderRetroVhsTemplate(p: RenderFrameParams, activeIdx: number) {
       highlightColor: cfg.highlightColor,
       strokeOutline: true,
       chromaticAberration: true,
+      wrapCache,
     });
   } else {
     drawIntroDisplay(
@@ -1389,7 +1772,8 @@ function renderRetroVhsTemplate(p: RenderFrameParams, activeIdx: number) {
       lineHeight,
       cfg,
       track,
-      lyrics.length > 0
+      lyrics.length > 0,
+      wrapCache
     );
   }
 
@@ -1408,13 +1792,39 @@ function renderRetroVhsTemplate(p: RenderFrameParams, activeIdx: number) {
 /* ============================================================================
  * Main Template Dispatcher
  * ========================================================================== */
-export function renderTemplateFrame(params: RenderFrameParams) {
-  const { ctx, width, height, currentTime, lyrics, styleConfig } = params;
-  ctx.clearRect(0, 0, width, height);
+function findActiveLyricIndex(
+  lyrics: LyricLine[],
+  currentTime: number,
+  renderCache?: CanvasRenderCache | null
+): number {
+  const cachedIdx = renderCache?.lastActiveIdx ?? -1;
+  if (cachedIdx >= 0 && cachedIdx < lyrics.length) {
+    const cur = lyrics[cachedIdx];
+    if (currentTime >= cur.startTime && currentTime < cur.endTime) {
+      return cachedIdx;
+    }
+    const nextIdx = cachedIdx + 1;
+    if (nextIdx < lyrics.length) {
+      const next = lyrics[nextIdx];
+      if (currentTime >= next.startTime && currentTime < next.endTime) {
+        if (renderCache) renderCache.lastActiveIdx = nextIdx;
+        return nextIdx;
+      }
+    }
+  }
 
-  const activeIdx = lyrics.findIndex(
+  const found = lyrics.findIndex(
     (line) => currentTime >= line.startTime && currentTime < line.endTime
   );
+  if (renderCache) {
+    renderCache.lastActiveIdx = found;
+  }
+  return found;
+}
+
+export function renderTemplateFrame(params: RenderFrameParams) {
+  const { currentTime, lyrics, styleConfig, renderCache } = params;
+  const activeIdx = findActiveLyricIndex(lyrics, currentTime, renderCache);
 
   switch (styleConfig.template) {
     case 'roblox':
